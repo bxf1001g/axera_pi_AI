@@ -1,0 +1,45 @@
+{
+  "model_type": "ONNX",
+  "npu_mode": "NPU1",
+  "target_hardware": "AX620E",
+  "quant": {
+    "input_configs": [
+      {
+        "tensor_name": "images",
+        "calibration_dataset": "./training/pulsar2/bird_calib.tar",
+        "calibration_size": 32,
+        "calibration_mean": [
+          0,
+          0,
+          0
+        ],
+        "calibration_std": [
+          255.0,
+          255.0,
+          255.0
+        ]
+      }
+    ],
+    "calibration_method": "MSE",
+    "precision_analysis": true,
+    "precision_analysis_method": "EndToEnd"
+  },
+  "input_processors": [
+    {
+      "tensor_name": "images",
+      "tensor_format": "BGR",
+      "src_format": "BGR",
+      "src_dtype": "U8",
+      "src_layout": "NHWC"
+    }
+  ],
+  "output_processors": [
+    {
+      "tensor_name": "output0",
+      "output_dtype": "FP32"
+    }
+  ],
+  "compiler": {
+    "check": 0
+  }
+}

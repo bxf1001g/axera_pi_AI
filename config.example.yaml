@@ -1,0 +1,32 @@
+# Copy to config.yaml and edit paths / RTSP URL before deploying on Axera Pi.
+# Do not commit config.yaml if it contains camera credentials.
+
+model:
+  path: "models/bird_yolo26n_best.pt"
+  imgsz: 1280
+  device: "cpu"                   # Axera Pi: cpu until NPU toolchain ready
+  target_class: "bird"            # ignore idle_bird unless you change this
+
+detection:
+  conf_threshold: 0.45
+  min_motion_ratio: 0.003
+  min_movement_px: 6
+  confirm_moving_hits: 3
+  track_max_distance: 25
+  track_max_age: 12
+  trace_length: 12
+
+camera:
+  rtsp_url: "rtsp://USER:PASS@192.168.1.250:554/video/live?channel=1&subtype=0"
+  buffer_size: 1
+
+trigger:
+  enabled: true
+  cooldown_s: 30                  # min seconds between auto-fires
+  required_consecutive_frames: 4
+  daylight_only: false
+  brightness_threshold: 30
+
+ui:
+  jpeg_quality: 70
+  stream_fps: 10

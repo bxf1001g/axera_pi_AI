@@ -1,0 +1,13 @@
+# Copy to training/config.yaml — do not commit real camera credentials.
+camera:
+  rtsp_url: "rtsp://USER:PASS@192.168.1.250:554/video/live?channel=1&subtype=0"
+
+model:
+  weights: "models/bird_yolo26n_best.pt"
+  imgsz: 1280
+  target_class: "bird"
+  conf_threshold: 0.45
+
+trigger:
+  cooldown_s: 30
+  required_consecutive_frames: 4

@@ -1,0 +1,22 @@
+# Local secrets — copy from *.example.yaml
+config.yaml
+training/config.yaml
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+
+# Large / local-only binaries
+ax_pulsar2*.tar.gz
+*.tar.gz
+models/*.pt
+models/*.onnx
+*.pt
+training/pulsar2/*.onnx
+training/pulsar2/*.tar
+training/pulsar2/bird_calib.tar
+
+# Pulsar2 build intermediates (keep final .axmodel)
+training/pulsar2/output/**
+!training/pulsar2/output/bird_yolo26n.axmodel

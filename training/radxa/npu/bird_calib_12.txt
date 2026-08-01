@@ -1,0 +1,12 @@
+D:\datasets\birds\combined_dataset_v5\val\images\rf3_10056-1-_jpeg.rf.cb2ff0aa9332afa50440ef4a3e23fd3e.jpg
+D:\datasets\birds\combined_dataset_v5\val\images\rf1_voladoras7_jpg.rf.c426c567e24c5a0d873e24ed17aaede6.jpg
+D:\datasets\birds\combined_dataset_v5\val\images\rf4_Como_identificar_rapaces_en_vuelo-mp4img-14625_jpg.rf.06c418a79e2defd1a6d181bda4dff81a.jpg
+D:\datasets\birds\combined_dataset_v5\val\images\rf4_CAZADORAS_DE_LOS_CIELOS-mp4img-10450_jpg.rf.af5b40c2959dbcf9318e541d86116894.jpg
+D:\datasets\birds\combined_dataset_v5\val\images\rf4_AGUILILLA_DE_HARRIS_EN_VUELO-mp4img-05050_jpg.rf.6d612931e2d01d4377582e0ddcf921bb.jpg
+D:\datasets\birds\combined_dataset_v5\val\images\rf3_10107-1-_jpeg.rf.cb27dfedcd69071cd90f3bc55fc7cd1c.jpg
+D:\datasets\birds\combined_dataset_v5\val\images\rf3_10031-1-_jpeg.rf.c8009fc05f33488ad5ea4ea1cb557456.jpg
+D:\datasets\birds\combined_dataset_v5\val\images\v4_p6_DJI_0578_00280.jpg
+D:\datasets\birds\combined_dataset_v5\val\images\rf3_10011-1-_jpeg.rf.96b18e175b6ae6737db49b2599079df6.jpg
+D:\datasets\birds\combined_dataset_v5\val\images\v4_p1_157a6084-DJI_20260413172347_0551_D00120028.jpg
+D:\datasets\birds\combined_dataset_v5\val\images\rf1_voladorasatardecer40_jpg.rf.5dd2bc20570ba7221ab42c92c51a54cc.jpg
+D:\datasets\birds\combined_dataset_v5\val\images\rf1_voladorasatardecer2_jpg.rf.b5a1791ce8e819e91537492e5cabc603.jpg

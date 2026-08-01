@@ -11,6 +11,12 @@ static uint32_t last_valid_nonce;
 static uint32_t eeprom_saved_value;
 static uint32_t eeprom_write_gate;
 
+enum NonceDecision {
+    NONCE_ACCEPT_NEW,
+    NONCE_DUPLICATE,
+    NONCE_REJECT_STALE
+};
+
 static uint32_t nonce_eeprom_read_u32(int addr) {
     uint32_t v = 0;
     for (uint8_t i = 0; i < 4; i++) {
@@ -38,18 +44,27 @@ static void nonce_tracker_init() {
     Serial.println(eeprom_write_gate);
 }
 
-static bool nonce_tracker_on_accept(uint32_t nonce) {
-    if (nonce <= last_valid_nonce) {
+static NonceDecision nonce_tracker_classify(uint32_t nonce) {
+    if (nonce == last_valid_nonce) {
+        Serial.println(F("NONCE DUPLICATE"));
+        return NONCE_DUPLICATE;
+    }
+    if (nonce < last_valid_nonce) {
         Serial.println(F("REPLAY_REJECTED"));
-        return false;
+        return NONCE_REJECT_STALE;
     }
 
     last_valid_nonce = nonce;
 
-    if (last_valid_nonce == eeprom_write_gate) {
-        eeprom_saved_value = last_valid_nonce + NONCE_EEPROM_THRESHOLD;
+    /*
+     * Sender nonces normally start from Unix time, so they can jump far past
+     * the initial gate. Use >= rather than equality and persist the accepted
+     * value (never a future value that would reject valid commands on reboot).
+     */
+    if (last_valid_nonce >= eeprom_write_gate) {
+        eeprom_saved_value = last_valid_nonce;
         nonce_eeprom_write_u32(NONCE_EEPROM_ADDR, eeprom_saved_value);
-        eeprom_write_gate = eeprom_saved_value;
+        eeprom_write_gate = eeprom_saved_value + NONCE_EEPROM_THRESHOLD;
         Serial.print(F("EEPROM_CHKPT nonce="));
         Serial.print(last_valid_nonce);
         Serial.print(F(" saved="));
@@ -57,7 +72,7 @@ static bool nonce_tracker_on_accept(uint32_t nonce) {
     }
 
     Serial.println(F("NONCE OK"));
-    return true;
+    return NONCE_ACCEPT_NEW;
 }
 
 #endif

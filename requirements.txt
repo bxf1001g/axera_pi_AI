@@ -1,5 +1,6 @@
 flask
 pycryptodome
+pyserial
 spidev
 opencv-python-headless
 ultralytics

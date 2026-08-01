@@ -1,0 +1,14 @@
+# Frozen / legacy — do not index for agent context
+_archive/
+
+# Large local binaries
+*.tar.gz
+check*.onnx
+*.pt
+
+# Python cache
+__pycache__/
+.venv/
+
+# Local secrets
+config.yaml

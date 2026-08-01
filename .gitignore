@@ -1,6 +1,8 @@
 # Local secrets — copy from *.example.yaml
 config.yaml
 training/config.yaml
+luckfox/config.yaml
+luckfox/camera.ini
 
 # Python
 __pycache__/
@@ -20,3 +22,14 @@ training/pulsar2/bird_calib.tar
 # Pulsar2 build intermediates (keep final .axmodel)
 training/pulsar2/output/**
 !training/pulsar2/output/bird_yolo26n.axmodel
+
+# Luckfox RKNN export artifacts
+training/luckfox/*.onnx
+training/luckfox/*.rknn
+training/luckfox/calib_dataset.txt
+
+# Vision node local gun/pairing persistence
+vision_data/
+
+# Archived legacy (Luckfox, mobile app, old training) — reference only
+_archive/

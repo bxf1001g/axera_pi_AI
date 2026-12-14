@@ -1,0 +1,16 @@
+{
+  "version": "1.2.16",
+  "title": "Small birds fire sensitivity",
+  "date": "2026-12-14",
+  "notes": [
+    "When Target Small Birds is on, Low / Medium / High sets the gap between auto-fires that only see small birds (class 2): 10 / 5 / 2 minutes. Default is Medium.",
+    "A class 0 bird still uses the normal gun cooldown (about 30 seconds).",
+    "The setting is stored in sweep.json as small_birds_sensitivity. An older phone that does not send it keeps Medium on the Cubie.",
+    "Phone Low / Medium / High control needs a Thunder APK rebuild; this Cubie package only enforces the fire gap."
+  ],
+  "npu_model": {
+    "id": "pond5-1280",
+    "file": "bird_yolov8s_5p5_1280x736_split_pcq_a733.nb",
+    "sha256": "c4b9f5519c359663f12570c1797dc85e5a2a474751775ce6978b59f0a911f1bb"
+  }
+}

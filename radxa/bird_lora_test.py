@@ -25,12 +25,16 @@ Keys: q = quit (only with --show)
 from __future__ import annotations
 
 import argparse
+import base64
 import json
 import os
+import socket
+import struct
 import subprocess
 import sys
 import threading
 import time
+import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -42,6 +46,10 @@ LORA_DIR = Path(__file__).resolve().parent / "lora"
 for p in (REPO_ROOT, LORA_DIR):
     if str(p) not in sys.path:
         sys.path.insert(0, str(p))
+
+from cv_threads import apply_cv_thread_cap  # noqa: E402
+
+apply_cv_thread_cap()
 
 from lora_protocol import CMD_FIRE, WIRE_LEN, build_wire_packet  # noqa: E402
 from sx1262_modem import open_modem  # noqa: E402
@@ -97,7 +105,9 @@ def save_nonce(value: int) -> None:
 
 
 def next_nonce() -> int:
-    n = load_nonce() + 1
+    # Floor at Unix time so a reset counter never lands under the gun's EEPROM
+    # floor (which would make every FIRE come back REPLAY_REJECTED).
+    n = max(load_nonce(), int(time.time())) + 1
     save_nonce(n)
     return n
 
@@ -485,6 +495,27 @@ def list_video_nodes() -> list[str]:
     return [str(n) for n in nodes]
 
 
+def _is_uvc_node(device: str) -> bool:
+    """True for USB UVC webcams; skip sunxi-vin CSI nodes that hang on read."""
+    name = Path(device).name
+    sys_dev = Path("/sys/class/video4linux") / name / "device"
+    if not sys_dev.exists():
+        return True
+    try:
+        target = str(sys_dev.resolve()).lower()
+    except OSError:
+        return True
+    if "usb" in target:
+        return True
+    if "vind" in target or "vin" in target:
+        return False
+    return True
+
+
+def list_uvc_video_nodes() -> list[str]:
+    return [n for n in list_video_nodes() if _is_uvc_node(n)]
+
+
 def _open_v4l2_device(device: str) -> cv2.VideoCapture | None:
     """Open V4L2 by path, plain path, or numeric index."""
     cap = cv2.VideoCapture(device, cv2.CAP_V4L2)
@@ -553,7 +584,16 @@ def resolve_usb_device(preferred: str, width: int = 0, height: int = 0) -> str:
         )
 
     ranked: list[tuple[int, str, str]] = []
-    for node in list_video_nodes():
+    candidates = list_uvc_video_nodes()
+    if pref in ("", "auto"):
+        # Cubie Arducam: video0 is usually the working capture node.
+        ordered = []
+        for quick in ("/dev/video0", "/dev/video1"):
+            if quick in candidates:
+                ordered.append(quick)
+        ordered.extend(n for n in candidates if n not in ordered)
+        candidates = ordered
+    for node in candidates:
         score, res = _probe_usb_node(node, width, height)
         if score >= 3:
             ranked.append((score, node, res))
@@ -594,7 +634,18 @@ def open_usb_v4l2(device: str, width: int = 0, height: int = 0) -> "LatestFrameC
         cap.release()
         raise SystemExit(f"USB camera opened but no frames from {node}")
 
-    reader = LatestFrameCapture(cap, label=node)
+    def _usb_reopen() -> cv2.VideoCapture:
+        fresh = _open_v4l2_device(node)
+        if fresh is None:
+            raise RuntimeError(f"USB reopen failed: {node}")
+        if width > 0 and height > 0:
+            fresh.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
+            fresh.set(cv2.CAP_PROP_FRAME_WIDTH, width)
+            fresh.set(cv2.CAP_PROP_FRAME_HEIGHT, height)
+        fresh.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+        return fresh
+
+    reader = LatestFrameCapture(cap, label=node, reopen=_usb_reopen)
     if not reader.wait_for_frame(8.0):
         reader.release()
         raise SystemExit(f"USB camera {node} — background capture produced no frames")
@@ -602,13 +653,31 @@ def open_usb_v4l2(device: str, width: int = 0, height: int = 0) -> "LatestFrameC
 
 
 class LatestFrameCapture:
-    """Background reader — UVC drops out if inference blocks the main thread."""
+    """Background reader — UVC/RTSP drop out if inference blocks the main thread.
 
-    def __init__(self, cap: cv2.VideoCapture, *, label: str = "usb") -> None:
+    Never keep returning the last decoded picture after the sensor dies.
+    OpenCV/FFmpeg/GStreamer often leave that buffer in place, which made the
+    detection loop think the camera was fine and the phone MJPEG freeze on
+    the last capture until a process restart.
+    """
+
+    _STALE_SEC = 2.0
+
+    def __init__(
+        self,
+        cap: cv2.VideoCapture,
+        *,
+        label: str = "usb",
+        reopen=None,
+    ) -> None:
         self._cap = cap
         self._label = label
+        self._reopen = reopen
         self._lock = threading.Lock()
+        self._reopen_lock = threading.Lock()
         self._frame: np.ndarray | None = None
+        self._grab_at = 0.0
+        self._last_reopen_at = 0.0
         self._stop = threading.Event()
         self._thread = threading.Thread(
             target=self._reader_loop, name=f"uvc-{label}", daemon=True
@@ -618,36 +687,99 @@ class LatestFrameCapture:
     def wait_for_frame(self, timeout: float = 5.0) -> bool:
         deadline = time.time() + timeout
         while time.time() < deadline:
-            with self._lock:
-                if self._frame is not None:
-                    return True
+            ok, _ = self.read()
+            if ok:
+                return True
             time.sleep(0.03)
         return False
+
+    def _drop_last_picture(self) -> None:
+        with self._lock:
+            self._frame = None
+            self._grab_at = 0.0
 
     def _reader_loop(self) -> None:
         fails = 0
         while not self._stop.is_set():
-            ok, frame = self._cap.read()
+            cap = self._cap
+            try:
+                ok, frame = cap.read()
+            except Exception:
+                ok, frame = False, None
             if ok and frame is not None:
                 with self._lock:
                     self._frame = frame
+                    self._grab_at = time.time()
                 fails = 0
                 continue
             fails += 1
-            if fails % 50 == 0:
-                print(f"USB capture stall on {self._label} ({fails} fails)")
-            time.sleep(0.01)
+            if fails == 8:
+                self._drop_last_picture()
+                print(f"capture lost on {self._label} — last picture dropped")
+            if fails >= 15:
+                self._kick_reopen()
+                fails = 0
+            elif fails % 50 == 0:
+                print(f"capture stall on {self._label} ({fails} fails)")
+            time.sleep(0.05)
+
+    def _kick_reopen(self) -> None:
+        """Release+reopen even when cap.read() is blocked after TCP/USB death."""
+        if self._reopen is None or self._stop.is_set():
+            return
+        now = time.time()
+        if now - self._last_reopen_at < 2.0:
+            return
+        if not self._reopen_lock.acquire(blocking=False):
+            return
+        self._last_reopen_at = now
+
+        def _run() -> None:
+            try:
+                self._reopen_capture()
+            finally:
+                self._reopen_lock.release()
+
+        threading.Thread(target=_run, name=f"reopen-{self._label}", daemon=True).start()
+
+    def _reopen_capture(self) -> None:
+        print(f"{self._label}: reopening capture after disconnect")
+        self._drop_last_picture()
+        old = self._cap
+        try:
+            old.release()
+        except Exception:
+            pass
+        if self._stop.is_set():
+            return
+        try:
+            self._cap = self._reopen()
+            print(f"{self._label}: capture reopened")
+        except Exception as exc:
+            print(f"{self._label}: reopen failed: {exc}")
 
     def read(self) -> tuple[bool, np.ndarray | None]:
         with self._lock:
             if self._frame is None:
                 return False, None
-            return True, self._frame.copy()
+            # Reader thread may be blocked inside cap.read() after RTSP/USB
+            # death — age of the last grab is the only honest liveness signal.
+            if not self._grab_at or (time.time() - self._grab_at) <= self._STALE_SEC:
+                return True, self._frame.copy()
+        self._kick_reopen()
+        return False, None
 
     def release(self) -> None:
         self._stop.set()
         self._thread.join(timeout=2.0)
-        self._cap.release()
+        acquired = self._reopen_lock.acquire(timeout=5.0)
+        try:
+            self._cap.release()
+        except Exception:
+            pass
+        finally:
+            if acquired:
+                self._reopen_lock.release()
 
     def isOpened(self) -> bool:  # noqa: N802 — OpenCV API parity
         return not self._stop.is_set()
@@ -665,12 +797,20 @@ def open_capture(
     out_height: int = 720,
     warmup_frames: int = 60,
     usb_device: str = "auto",
+    usb_width: int = 0,
+    usb_height: int = 0,
 ) -> cv2.VideoCapture | GstRawCapture:
+    # USB sensors can capture finer than we want to stream: detection runs on the
+    # captured frame, so requesting 1080p here gives tiles more real detail while
+    # the browser preview stays at the smaller stream size.
+    usb_w = usb_width if usb_width > 0 else out_width
+    usb_h = usb_height if usb_height > 0 else out_height
+
     if isinstance(source, str) and source.lower() in ("usb", "uvc", "webcam"):
-        return open_usb_v4l2(usb_device, out_width, out_height)
+        return open_usb_v4l2(usb_device, usb_w, usb_h)
 
     if isinstance(source, str) and source.lower().startswith("usb:"):
-        return open_usb_v4l2(source.split(":", 1)[1], out_width, out_height)
+        return open_usb_v4l2(source.split(":", 1)[1], usb_w, usb_h)
 
     if isinstance(source, str) and source.lower() in ("imx415", "radxa", "csi"):
         return open_imx415(
@@ -699,12 +839,12 @@ def open_capture(
 
     if isinstance(source, str) and source.startswith("/dev/video"):
         # Plain V4L2 (Cubie A7S: USB UVC is usually video0/1; CSI sunxi-vin is video2+).
-        return open_usb_v4l2(source, out_width, out_height)
+        return open_usb_v4l2(source, usb_w, usb_h)
 
     if isinstance(source, int):
         cap = cv2.VideoCapture(source)
-    elif isinstance(source, str) and source.lower().startswith(("rtsp://", "http://", "https://")):
-        cap = cv2.VideoCapture(source, cv2.CAP_FFMPEG)
+    elif is_network_url(source):
+        return open_rtsp_capture(str(source))
     else:
         cap = cv2.VideoCapture(source)
 
@@ -714,7 +854,555 @@ def open_capture(
     return cap
 
 
-def count_birds(result, names: dict[int, str], target: str, conf_thr: float) -> list[tuple[float, str]]:
+NETWORK_URL_PREFIXES = ("rtsp://", "rtsps://", "http://", "https://", "rtmp://")
+
+
+def is_network_url(source: object) -> bool:
+    return isinstance(source, str) and source.lower().startswith(NETWORK_URL_PREFIXES)
+
+
+def redact_url(url: str) -> str:
+    text = (url or "").strip()
+    at = text.find("@")
+    scheme = text.find("://")
+    if at > 0 and 0 <= scheme < at:
+        text = text[: scheme + 3] + "***" + text[at:]
+    live = text.lower().find("/live/")
+    slash = text.find("/", text.find("://") + 3) if "://" in text else -1
+    if slash > 0 and live > slash:
+        text = text[: slash + 1] + "***" + text[live:]
+    return text
+
+
+def _cedar_decode_bin() -> Path | None:
+    """A733 video-engine helper. OpenCV here is built without GStreamer."""
+    for path in (
+        Path("/home/radxa/radxa/cedar_decode"),
+        Path(__file__).resolve().parent / "cedar_decode",
+    ):
+        if path.is_file() and os.access(path, os.X_OK):
+            return path
+    return None
+
+
+def _join_rtsp_control(base: str, control: str) -> str:
+    control = (control or "").strip()
+    if not control or control == "*":
+        return base
+    if control.lower().startswith("rtsp://"):
+        return control
+    return base.rstrip("/") + "/" + control.lstrip("/")
+
+
+def _rtp_payload(packet: bytes) -> tuple[bytes, bool]:
+    if len(packet) < 12:
+        return b"", False
+    cc = packet[0] & 0x0F
+    marker = bool(packet[1] & 0x80)
+    offset = 12 + cc * 4
+    if packet[0] & 0x10:
+        if len(packet) < offset + 4:
+            return b"", False
+        ext_words = struct.unpack("!H", packet[offset + 2 : offset + 4])[0]
+        offset += 4 + ext_words * 4
+    if packet[0] & 0x20 and len(packet) > offset:
+        pad = packet[-1]
+        if pad < len(packet) - offset:
+            packet = packet[:-pad]
+    if offset >= len(packet):
+        return b"", False
+    return packet[offset:], marker
+
+
+def _h265_nals(payload: bytes, acc: bytearray) -> list[bytes]:
+    """RFC 7798. Returns complete NAL units, each with a 4-byte start code."""
+    if len(payload) < 2:
+        return []
+    nal_type = (payload[0] >> 1) & 0x3F
+    if nal_type == 49 and len(payload) >= 3:
+        fu = payload[2]
+        if fu & 0x80:
+            acc.clear()
+            acc.extend(b"\x00\x00\x00\x01")
+            acc.append((payload[0] & 0x81) | ((fu & 0x3F) << 1))
+            acc.append(payload[1])
+        if not acc:
+            return []
+        acc.extend(payload[3:])
+        if fu & 0x40:
+            nal = bytes(acc)
+            acc.clear()
+            return [nal]
+        return []
+    if nal_type == 48:
+        nals: list[bytes] = []
+        pos = 2
+        while pos + 2 <= len(payload):
+            size = struct.unpack("!H", payload[pos : pos + 2])[0]
+            pos += 2
+            if size <= 0 or pos + size > len(payload):
+                break
+            nals.append(b"\x00\x00\x00\x01" + payload[pos : pos + size])
+            pos += size
+        return nals
+    if nal_type > 50:
+        return []
+    return [b"\x00\x00\x00\x01" + payload]
+
+
+def _h264_nals(payload: bytes, acc: bytearray) -> list[bytes]:
+    """RFC 6184. Returns complete NAL units, each with a 4-byte start code."""
+    if not payload:
+        return []
+    nal_type = payload[0] & 0x1F
+    if nal_type == 28 and len(payload) >= 2:
+        fu = payload[1]
+        if fu & 0x80:
+            acc.clear()
+            acc.extend(b"\x00\x00\x00\x01")
+            acc.append((payload[0] & 0xE0) | (fu & 0x1F))
+        if not acc:
+            return []
+        acc.extend(payload[2:])
+        if fu & 0x40:
+            nal = bytes(acc)
+            acc.clear()
+            return [nal]
+        return []
+    if nal_type == 24:
+        nals: list[bytes] = []
+        pos = 1
+        while pos + 2 <= len(payload):
+            size = struct.unpack("!H", payload[pos : pos + 2])[0]
+            pos += 2
+            if size <= 0 or pos + size > len(payload):
+                break
+            nals.append(b"\x00\x00\x00\x01" + payload[pos : pos + size])
+            pos += size
+        return nals
+    if nal_type == 0 or nal_type >= 24:
+        return []
+    return [b"\x00\x00\x00\x01" + payload]
+
+
+def _sprop_annexb(fmtp: str, keys: tuple[str, ...]) -> bytes:
+    out = bytearray()
+    for key in keys:
+        for part in fmtp.split(";"):
+            part = part.strip()
+            if not part.lower().startswith(key + "="):
+                continue
+            for piece in part.split("=", 1)[1].split(","):
+                piece = piece.strip()
+                if not piece:
+                    continue
+                try:
+                    raw = base64.b64decode(piece)
+                except Exception:
+                    continue
+                if raw:
+                    out.extend(b"\x00\x00\x00\x01")
+                    out.extend(raw)
+    return bytes(out)
+
+
+class _RtspVideo:
+    """One TCP-interleaved RTSP video track. Yields Annex-B access units."""
+
+    def __init__(self, url: str) -> None:
+        self.url = url
+        self.codec = ""
+        self._sock: socket.socket | None = None
+        self._buf = bytearray()
+        self._fu = bytearray()
+        self._au = bytearray()
+        self._depay = _h265_nals
+
+    def close(self) -> None:
+        sock = self._sock
+        self._sock = None
+        if sock is not None:
+            try:
+                sock.close()
+            except Exception:
+                pass
+
+    def open(self) -> bytes:
+        parsed = urllib.parse.urlparse(self.url)
+        host = parsed.hostname or ""
+        port = parsed.port or 554
+        sock = socket.create_connection((host, port), timeout=6)
+        sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        sock.settimeout(8)
+        self._sock = sock
+        self._buf.clear()
+        status, headers, body = self._request(
+            "DESCRIBE", self.url, {"Accept": "application/sdp"}
+        )
+        if status != 200 or not body:
+            raise RuntimeError(f"RTSP describe failed ({status})")
+        base = headers.get("content-base", self.url)
+        if isinstance(body, (bytes, bytearray)):
+            body = body.decode("utf-8", "replace")
+        track, codec, fmtp = self._video_track(body, base)
+        if not track:
+            raise RuntimeError("RTSP response has no video track")
+        self.codec = codec
+        self._depay = _h264_nals if codec == "h264" else _h265_nals
+        status, headers, _body = self._request(
+            "SETUP",
+            track,
+            {"Transport": "RTP/AVP/TCP;unicast;interleaved=0-1"},
+        )
+        if status != 200:
+            raise RuntimeError(f"RTSP setup failed ({status})")
+        session = headers.get("session", "").split(";")[0].strip()
+        if not session:
+            raise RuntimeError("RTSP setup returned no session")
+        self.session = session
+        status, _headers, _body = self._request(
+            "PLAY",
+            track,
+            {"Session": session, "Range": "npt=0.000-"},
+        )
+        if status != 200:
+            raise RuntimeError(f"RTSP play failed ({status})")
+        keys = ("sprop-vps", "sprop-sps", "sprop-pps") if codec == "h265" else ("sprop-parameter-sets",)
+        return _sprop_annexb(fmtp, keys)
+
+    def access_units(self):
+        while True:
+            channel, packet = self._read_interleaved()
+            if channel != 0:
+                continue
+            payload, marker = _rtp_payload(packet)
+            if not payload:
+                continue
+            for nal in self._depay(payload, self._fu):
+                self._au.extend(nal)
+            # This camera often leaves the RTP marker clear, so a finished
+            # NAL is flushed on its own. A set marker still ends an access unit.
+            if self._au and (marker or not self._fu):
+                unit = bytes(self._au)
+                self._au.clear()
+                yield unit
+
+    def _video_track(self, sdp: str, base: str) -> tuple[str, str, str]:
+        text = sdp.replace("\r\n", "\n")
+        blocks = text.split("\nm=")
+        for index, block in enumerate(blocks):
+            lines = block.split("\n")
+            head = lines[0] if index == 0 else "m=" + lines[0]
+            if not head.startswith("m=video"):
+                continue
+            codec = ""
+            control = ""
+            fmtp = ""
+            for line in lines:
+                lower = line.lower()
+                if lower.startswith("a=rtpmap:") and ("h265" in lower or "hevc" in lower):
+                    codec = "h265"
+                elif lower.startswith("a=rtpmap:") and "h264" in lower:
+                    codec = "h264"
+                elif lower.startswith("a=control:"):
+                    control = line.split(":", 1)[1].strip()
+                elif lower.startswith("a=fmtp:"):
+                    fmtp = line.split(" ", 1)[-1]
+            if codec:
+                return _join_rtsp_control(base, control), codec, fmtp
+        return "", "", ""
+
+    def _request(self, method: str, uri: str, extra: dict[str, str]) -> tuple[int, dict[str, str], bytes]:
+        self._cseq = getattr(self, "_cseq", 0) + 1
+        lines = [f"{method} {uri} RTSP/1.0", f"CSeq: {self._cseq}", "User-Agent: axonyx"]
+        for key, value in extra.items():
+            lines.append(f"{key}: {value}")
+        packet = ("\r\n".join(lines) + "\r\n\r\n").encode()
+        sock = self._sock
+        if sock is None:
+            raise RuntimeError("RTSP socket is closed")
+        sock.sendall(packet)
+        return self._read_response()
+
+    def _read_response(self) -> tuple[int, dict[str, str], bytes]:
+        while b"\r\n\r\n" not in self._buf:
+            self._fill()
+        head, rest = bytes(self._buf).split(b"\r\n\r\n", 1)
+        self._buf = bytearray(rest)
+        lines = head.decode("utf-8", "replace").split("\r\n")
+        status = 0
+        parts = lines[0].split()
+        if len(parts) >= 2 and parts[1].isdigit():
+            status = int(parts[1])
+        headers: dict[str, str] = {}
+        for line in lines[1:]:
+            if ":" in line:
+                key, value = line.split(":", 1)
+                headers[key.strip().lower()] = value.strip()
+        length = int(headers.get("content-length", "0") or "0")
+        while len(self._buf) < length:
+            self._fill()
+        body = bytes(self._buf[:length])
+        del self._buf[:length]
+        return status, headers, body
+
+    def _read_interleaved(self) -> tuple[int, bytes]:
+        while True:
+            while self._buf and self._buf[0] != 0x24:
+                del self._buf[0]
+            while len(self._buf) < 4:
+                self._fill()
+            size = struct.unpack("!H", bytes(self._buf[2:4]))[0]
+            while len(self._buf) < 4 + size:
+                self._fill()
+            channel = self._buf[1]
+            packet = bytes(self._buf[4 : 4 + size])
+            del self._buf[: 4 + size]
+            return channel, packet
+
+    def _fill(self) -> None:
+        sock = self._sock
+        if sock is None:
+            raise RuntimeError("RTSP socket is closed")
+        chunk = sock.recv(65536)
+        if not chunk:
+            raise RuntimeError("RTSP connection closed")
+        self._buf.extend(chunk)
+
+
+class CedarRtspCapture:
+    """Latest BGR frame from the A733 video engine.
+
+    Same read/release/isOpened surface as LatestFrameCapture. The engine
+    writes NV21; this converts that to BGR for the detector.
+    """
+
+    _STALE_SEC = 2.0
+
+    def __init__(self, url: str) -> None:
+        self._url = url
+        self._lock = threading.Lock()
+        self._frame: np.ndarray | None = None
+        self._grab_at = 0.0
+        self._stop = threading.Event()
+        self._failed = threading.Event()
+        self._proc: subprocess.Popen | None = None
+        self._thread = threading.Thread(target=self._run, name="cedar-rtsp", daemon=True)
+        self._thread.start()
+
+    def wait_for_frame(self, timeout: float = 12.0) -> bool:
+        deadline = time.time() + timeout
+        while time.time() < deadline and not self._failed.is_set():
+            ok, _frame = self.read()
+            if ok:
+                return True
+            time.sleep(0.05)
+        return False
+
+    def read(self) -> tuple[bool, np.ndarray | None]:
+        with self._lock:
+            if self._frame is None or not self._grab_at:
+                return False, None
+            if (time.time() - self._grab_at) > self._STALE_SEC:
+                return False, None
+            return True, self._frame.copy()
+
+    def release(self) -> None:
+        self._stop.set()
+        self._thread.join(timeout=2.0)
+        self._stop_proc()
+
+    def isOpened(self) -> bool:  # noqa: N802 — OpenCV API parity
+        return not self._stop.is_set() and not self._failed.is_set()
+
+    def _stop_proc(self) -> None:
+        proc = self._proc
+        self._proc = None
+        if proc is None:
+            return
+        try:
+            if proc.stdin:
+                proc.stdin.close()
+        except Exception:
+            pass
+        try:
+            proc.kill()
+        except Exception:
+            pass
+
+    def _run(self) -> None:
+        binary = _cedar_decode_bin()
+        if binary is None:
+            print("RTSP decoder: software (cedar_decode is not installed)")
+            self._failed.set()
+            return
+        while not self._stop.is_set():
+            try:
+                self._session(binary)
+            except Exception as exc:
+                if not self._stop.is_set():
+                    detail = str(exc)
+                    if "rtsp://" in detail.lower() or "rtsps://" in detail.lower():
+                        detail = exc.__class__.__name__
+                    print(f"RTSP cedar reconnect: {exc.__class__.__name__}: {detail[:160]}")
+            self._stop_proc()
+            if self._frame is None and self._failed.is_set():
+                return
+            self._stop.wait(1.0)
+
+    def _session(self, binary: Path) -> None:
+        video = _RtspVideo(self._url)
+        try:
+            parameter_sets = video.open()
+        except Exception:
+            video.close()
+            raise
+        codec = video.codec if video.codec in ("h264", "h265") else "h265"
+        proc = subprocess.Popen(
+            [str(binary), codec],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        self._proc = proc
+        assert proc.stderr is not None and proc.stdout is not None and proc.stdin is not None
+        ready = proc.stderr.readline().decode("utf-8", "replace").strip()
+        if not ready.startswith("cedar-ready"):
+            print(f"RTSP decoder: software ({ready or 'cedar did not start'})")
+            video.close()
+            self._failed.set()
+            raise RuntimeError(ready or "cedar did not start")
+        print(f"RTSP decoder: A733 video engine ({codec})")
+        reader = threading.Thread(target=self._read_frames, args=(proc,), daemon=True)
+        reader.start()
+        try:
+            if parameter_sets:
+                self._write_au(proc, parameter_sets)
+            for unit in video.access_units():
+                if self._stop.is_set() or proc.poll() is not None:
+                    break
+                self._write_au(proc, unit)
+        finally:
+            video.close()
+
+    def _write_au(self, proc: subprocess.Popen, unit: bytes) -> None:
+        if not unit or proc.stdin is None:
+            return
+        if len(unit) > 4 * 1024 * 1024:
+            return
+        proc.stdin.write(struct.pack("<I", len(unit)))
+        proc.stdin.write(unit)
+        proc.stdin.flush()
+
+    def _read_frames(self, proc: subprocess.Popen) -> None:
+        stdout = proc.stdout
+        if stdout is None:
+            return
+        while not self._stop.is_set() and proc.poll() is None:
+            hdr = self._read_exact(stdout, 16)
+            if hdr is None:
+                break
+            width, height, fmt, nbytes = struct.unpack("<IIII", hdr)
+            data = self._read_exact(stdout, nbytes)
+            if data is None:
+                break
+            frame = self._bgr(data, width, height, fmt)
+            if frame is None:
+                continue
+            with self._lock:
+                self._frame = frame
+                self._grab_at = time.time()
+
+    def _read_exact(self, stream, size: int) -> bytes | None:
+        buf = bytearray()
+        while len(buf) < size:
+            chunk = stream.read(size - len(buf))
+            if not chunk:
+                return None
+            buf.extend(chunk)
+        return bytes(buf)
+
+    def _bgr(self, data: bytes, width: int, height: int, fmt: int) -> np.ndarray | None:
+        need = width * height * 3 // 2
+        if width < 16 or height < 16 or len(data) < need:
+            return None
+        yuv = np.frombuffer(data[:need], dtype=np.uint8).reshape((height * 3 // 2, width))
+        if fmt == 6:
+            code = cv2.COLOR_YUV2BGR_NV12
+        else:
+            code = cv2.COLOR_YUV2BGR_NV21
+        return cv2.cvtColor(yuv, code)
+
+
+def _gst_rtsp_pipeline(url: str) -> str:
+    tls = " tls-validation=false" if url.lower().startswith("rtsps://") else ""
+    # decodebin covers H.264 and H.265 (CP Plus main stream is often HEVC).
+    return (
+        f'rtspsrc location="{url}" protocols=tcp latency=200{tls} ! '
+        "decodebin ! videoconvert ! video/x-raw,format=BGR ! "
+        "appsink drop=1 max-buffers=1 sync=false"
+    )
+
+
+def _open_rtsp_cv(url: str) -> cv2.VideoCapture:
+    cap = cv2.VideoCapture(_gst_rtsp_pipeline(url), cv2.CAP_GSTREAMER)
+    if not cap.isOpened():
+        cap.release()
+        os.environ.setdefault(
+            "OPENCV_FFMPEG_CAPTURE_OPTIONS",
+            "rtsp_transport;tcp|fflags;nobuffer|flags;low_delay|max_delay;0",
+        )
+        cap = cv2.VideoCapture(url, cv2.CAP_FFMPEG)
+    if not cap.isOpened():
+        try:
+            cap.release()
+        except Exception:
+            pass
+        raise RuntimeError(f"Could not open RTSP camera: {redact_url(url)}")
+    cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+    return cap
+
+
+def open_rtsp_capture(url: str) -> LatestFrameCapture | CedarRtspCapture:
+    """CCTV / NVR via RTSP or RTSPS. TCP + latest-frame reader (Luna lag fix).
+
+    The A733 video engine decodes H.265/H.264 when cedar_decode is installed.
+    OpenCV on this image has no GStreamer, so the software path is FFmpeg.
+    """
+    print(f"RTSP camera: {redact_url(url)}")
+    cedar = CedarRtspCapture(url)
+    if cedar.wait_for_frame(12.0):
+        ok, frame = cedar.read()
+        if ok and frame is not None:
+            h, w = frame.shape[:2]
+            print(f"RTSP camera OK: {w}x{h}")
+        return cedar
+    cedar.release()
+    try:
+        cap = _open_rtsp_cv(url)
+    except RuntimeError as exc:
+        raise SystemExit(str(exc)) from exc
+    reader = LatestFrameCapture(cap, label="rtsp", reopen=lambda: _open_rtsp_cv(url))
+    if not reader.wait_for_frame(15.0):
+        reader.release()
+        raise SystemExit(f"RTSP opened but no frames from {redact_url(url)}")
+    ok, frame = reader.read()
+    if ok and frame is not None:
+        h, w = frame.shape[:2]
+        print(f"RTSP camera OK: {w}x{h}")
+    return reader
+
+
+def _label_is_target(label: str, target) -> bool:
+    if isinstance(target, str):
+        return label == target
+    try:
+        return label in target
+    except TypeError:
+        return False
+
+
+def count_birds(result, names: dict[int, str], target, conf_thr: float) -> list[tuple[float, str]]:
     hits: list[tuple[float, str]] = []
     if result.boxes is None:
         return hits
@@ -724,9 +1412,22 @@ def count_birds(result, names: dict[int, str], target: str, conf_thr: float) -> 
             continue
         cls_id = int(box.cls[0])
         label = names.get(cls_id, str(cls_id))
-        if label == target:
+        if _label_is_target(label, target):
             hits.append((conf, label))
     return hits
+
+
+def _result_has_label(result, names: dict[int, str], label: str, conf_thr: float) -> bool:
+    """True when the current YOLO result has this class above conf."""
+    if result is None or getattr(result, "boxes", None) is None:
+        return False
+    for box in result.boxes:
+        if float(box.conf[0]) < conf_thr:
+            continue
+        cls_id = int(box.cls[0])
+        if names.get(cls_id, str(cls_id)) == label:
+            return True
+    return False
 
 
 def draw_hits(frame, result, names: dict[int, str], target: str, conf_thr: float, *, draw_min: float = 0.15) -> int:
@@ -740,7 +1441,7 @@ def draw_hits(frame, result, names: dict[int, str], target: str, conf_thr: float
             continue
         cls_id = int(box.cls[0])
         label = names.get(cls_id, str(cls_id))
-        is_target = label == target and conf >= conf_thr
+        is_target = _label_is_target(label, target) and conf >= conf_thr
         color = (0, 220, 0) if is_target else (0, 180, 255)
         thickness = 2 if is_target else 1
         x1, y1, x2, y2 = [int(v) for v in box.xyxy[0].tolist()]
@@ -762,18 +1463,48 @@ def draw_hits(frame, result, names: dict[int, str], target: str, conf_thr: float
 
 
 class FrameBuffer:
-    """Latest annotated JPEG for MJPEG clients."""
+    """Latest annotated JPEG for MJPEG clients, encoded only while someone is watching.
 
-    def __init__(self) -> None:
+    Resizing and JPEG-encoding every captured frame costs real CPU (and on a solar/
+    battery field unit, real power) even with no client attached — the bytes were simply
+    overwritten unread. Readers announce themselves with note_interest(); the detection
+    loop skips the encode when nobody has asked recently.
+
+    Interest is a deadline rather than a reference count on purpose: if a client vanishes
+    mid-stream and the generator's cleanup never runs, a counter would stay >0 and encode
+    forever, whereas a deadline simply lapses.
+    """
+
+    def __init__(self, idle_grace_sec: float = 2.0) -> None:
         self._lock = threading.Lock()
         self._jpg = b""
+        self._set_at = 0.0
+        self._grace = float(idle_grace_sec)
+        self._want_until = 0.0
+
+    def note_interest(self) -> None:
+        with self._lock:
+            self._want_until = time.time() + self._grace
+
+    def wants_jpeg(self) -> bool:
+        with self._lock:
+            return time.time() < self._want_until
 
     def set_jpeg(self, data: bytes) -> None:
         with self._lock:
             self._jpg = data
+            self._set_at = time.time()
 
-    def get_jpeg(self) -> bytes:
+    def clear(self) -> None:
         with self._lock:
+            self._jpg = b""
+            self._set_at = 0.0
+
+    def get_jpeg(self, *, max_age_sec: float | None = None) -> bytes:
+        with self._lock:
+            if max_age_sec is not None and self._set_at:
+                if (time.time() - self._set_at) > max_age_sec:
+                    return b""
             return self._jpg
 
 
@@ -811,7 +1542,8 @@ def make_stream_handler(frame_buffer: FrameBuffer):
 
             try:
                 while True:
-                    jpg = frame_buffer.get_jpeg()
+                    frame_buffer.note_interest()
+                    jpg = frame_buffer.get_jpeg(max_age_sec=2.5)
                     if jpg:
                         self.wfile.write(b"--frame\r\n")
                         self.wfile.write(b"Content-Type: image/jpeg\r\n\r\n")
@@ -856,6 +1588,7 @@ class AsyncInferenceWorker:
         self._work_lock = threading.Lock()
         self._pending: np.ndarray | None = None
         self._result = None
+        self._gen = 0
         self._infer_fps = 0.0
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._loop, name="onnx-infer", daemon=True)
@@ -865,9 +1598,9 @@ class AsyncInferenceWorker:
         with self._work_lock:
             self._pending = frame.copy()
 
-    def poll(self) -> tuple[object | None, float]:
+    def poll(self) -> tuple[object | None, float, int]:
         with self._lock:
-            return self._result, self._infer_fps
+            return self._result, self._infer_fps, self._gen
 
     def stop(self) -> None:
         self._stop.set()
@@ -898,11 +1631,20 @@ class AsyncInferenceWorker:
             dt = time.time() - t0
             with self._lock:
                 self._result = result
+                self._gen += 1
                 if dt > 0:
                     inst = 1.0 / dt
                     self._infer_fps = (
                         0.9 * self._infer_fps + 0.1 * inst if self._infer_fps else inst
                     )
+
+
+class CameraStalled(RuntimeError):
+    """Capture device stopped yielding frames for longer than the stall timeout.
+
+    Raised so a supervisor can close and re-open the device. Retrying cap.read()
+    forever never recovers a wedged UVC node.
+    """
 
 
 def run_detection_loop(
@@ -915,25 +1657,38 @@ def run_detection_loop(
     tx_fire,
     armed_getter=None,
     status_out: dict | None = None,
+    stall_timeout_sec: float = 0.0,
+    census=None,
 ) -> int:
     from bird_tracker import BirdTracker, DEFAULT_TRACKER_CFG, detections_from_yolo, make_motion_mask
 
     streak = 0
     last_fire = 0.0
     total_fires = 0
+    static_last_seen = 0.0
+    static_last_recorded = 0.0
+    static_seq = 1
     cap_fps = 0.0
     infer_fps = 0.0
     last_cap_t = time.time()
     last_infer_t = last_cap_t
     frame_idx = 0
     last_result = None
+    last_infer_gen = -1
+    last_raw_dets: list = []
     cap_misses = 0
+    last_good_frame_at = time.time()
     use_motion = not getattr(args, "no_motion_filter", False)
-    tracker = (
-        BirdTracker(getattr(args, "tracker_cfg", None) or DEFAULT_TRACKER_CFG)
-        if use_motion
-        else None
-    )
+    instant_fire = bool(getattr(args, "instant_fire", False))
+    # Instant means instant: a streak threshold would reintroduce the very delay the
+    # operator turned the checks off to avoid.
+    fire_after = 1 if instant_fire else max(1, int(getattr(args, "frames", 1)))
+    if instant_fire:
+        print(
+            "INSTANT FIRE: firing on first detection over --conf "
+            f"(motion tracking {'on' if use_motion else 'off'}, no path confirmation)"
+        )
+    tracker = BirdTracker(getattr(args, "tracker_cfg", None) or DEFAULT_TRACKER_CFG)
     prev_gray = None
     warmup_left = int(getattr(cap, "isp_warmup_discard", 0) or 0)
     warmup_misses = 0
@@ -943,7 +1698,7 @@ def run_detection_loop(
         print(f"ISP warm-up: discarding first {warmup_left} frames in capture loop …")
 
     def _publish_preview(frame) -> None:
-        if frame_buffer is None:
+        if frame_buffer is None or not frame_buffer.wants_jpeg():
             return
         preview = frame
         if (
@@ -962,147 +1717,299 @@ def run_detection_loop(
         if ok_jpg:
             frame_buffer.set_jpeg(buf.tobytes())
 
-    while True:
-        ok, frame = cap.read()
-        if warmup_left > 0:
-            if ok and frame is not None:
-                warmup_misses = 0
+    try:
+        while True:
+            ok, frame = cap.read()
+            if warmup_left > 0:
+                if ok and frame is not None:
+                    warmup_misses = 0
+                    _publish_preview(frame)
+                    warmup_left -= 1
+                    if warmup_left == 0:
+                        print("ISP warm-up done.")
+                else:
+                    warmup_misses += 1
+                    if warmup_misses >= 20:
+                        print("ISP warm-up aborted — no frames from camera.")
+                        warmup_left = 0
+                continue
+            if not ok or frame is None:
+                cap_misses += 1
+                if cap_misses == 3:
+                    if frame_buffer is not None:
+                        frame_buffer.clear()
+                    if status_out is not None:
+                        status_out["camera_ok"] = False
+                if cap_misses % 25 == 1:
+                    print("Frame read failed; retrying …")
+                stalled_for = time.time() - last_good_frame_at
+                if stall_timeout_sec > 0 and stalled_for >= stall_timeout_sec:
+                    if status_out is not None:
+                        status_out["camera_ok"] = False
+                    raise CameraStalled(
+                        f"no frames for {stalled_for:.0f}s ({cap_misses} failed reads)"
+                    )
+                time.sleep(0.05)
+                continue
+            cap_misses = 0
+            last_good_frame_at = time.time()
+
+            frame_idx += 1
+            now = time.time()
+            dt_cap = now - last_cap_t
+            last_cap_t = now
+            if dt_cap > 0:
+                inst = 1.0 / dt_cap
+                cap_fps = 0.9 * cap_fps + 0.1 * inst if cap_fps else inst
+
+            gray = cv2.GaussianBlur(cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY), (5, 5), 0)
+            motion_mask = make_motion_mask(prev_gray, gray) if prev_gray is not None else None
+            prev_gray = gray
+            fh, fw = frame.shape[:2]
+
+            run_infer = last_result is None or (frame_idx % args.infer_every == 0)
+            fresh_infer = False
+            if infer_worker is not None:
+                if run_infer:
+                    infer_worker.submit(frame)
+                last_result, infer_fps, gen = infer_worker.poll()
+                if last_result is not None and gen != last_infer_gen:
+                    last_infer_gen = gen
+                    fresh_infer = True
+            elif run_infer:
+                kw = dict(conf=args.conf, imgsz=args.imgsz, verbose=False)
+                if type(model).__name__ != "NpuBirdDetector":
+                    kw["device"] = "cpu"
+                last_result = model.predict(frame, **kw)[0]
+                fresh_infer = True
+                dt_inf = now - last_infer_t
+                last_infer_t = now
+                if dt_inf > 0:
+                    infer_fps = 0.9 * infer_fps + 0.1 * (1.0 / dt_inf) if infer_fps else (1.0 / dt_inf)
+
+                if args.debug and last_result.boxes is not None and len(last_result.boxes):
+                    tops = []
+                    for box in last_result.boxes[:5]:
+                        lbl = names.get(int(box.cls[0]), "?")
+                        tops.append(f"{lbl}:{float(box.conf[0]):.2f}")
+                    print("detections:", ", ".join(tops))
+
+            if last_result is None:
                 _publish_preview(frame)
-                warmup_left -= 1
-                if warmup_left == 0:
-                    print("ISP warm-up done.")
+                continue
+
+            result = last_result
+            annotated = frame.copy()
+
+            held = False
+            motion_on = use_motion
+            sweep = None
+            fire_labels: set[str] = {"bird"}
+            try:
+                from vision.camera_sweep import SWEEP as sweep
+
+                held = sweep.detection_held()
+                if sweep.consume_reset():
+                    tracker.tracks.clear()
+                    tracker.newly_confirmed = []
+                    streak = 0
+                    prev_gray = None
+                motion_on = sweep.motion_enabled(use_motion)
+                if sweep.small_birds_enabled():
+                    fire_labels.add("unwanted_birds")
+            except Exception:
+                sweep = None
+
+            if held:
+                streak = 0
+                bird_count = 0
+                tracker.tracks.clear()
+                tracker.newly_confirmed = []
+                if sweep is not None:
+                    sweep.note_birds(0)
+            elif motion_on:
+                if fresh_infer:
+                    raw_dets = detections_from_yolo(
+                        result, names, fire_labels, args.conf, fw, fh, motion_mask
+                    )
+                    confirmed = tracker.update(raw_dets, fw, fh)
+                    last_raw_dets = raw_dets
+                    if census is not None:
+                        if tracker.reacquired_this_tick:
+                            census.note_reacquire(tracker.reacquired_this_tick)
+                        visible = [
+                            tr
+                            for tr in tracker.tracks.values()
+                            if int(tr.get("age", 0) or 0) == 0
+                        ]
+                        for tr in tracker.newly_confirmed:
+                            census.note_confirm(frame, tr, visible)
+                            static_last_recorded = now
+                else:
+                    raw_dets = last_raw_dets
+                    confirmed = [t for t in tracker.tracks.values() if t["confirmed"] and t["age"] == 0]
+                bird_count = tracker.draw(annotated)
+                # Instant mode fires on the detection itself, before the track has had a
+                # chance to prove directional flight — at ~1-2 infer FPS a bird can cross
+                # the frame before it ever accumulates confirmation hits.
+                hits = raw_dets if instant_fire else confirmed
+                if sweep is not None:
+                    sweep.note_birds(len(hits))
+                if hits:
+                    streak += 1
+                    best = max(hits, key=lambda t: t["conf"])
+                    if (
+                        instant_fire
+                        and fresh_infer
+                        and census is not None
+                        and not tracker.newly_confirmed
+                        and ((now - static_last_seen) >= 3.0 or (now - static_last_recorded) >= 15.0)
+                    ):
+                        census.note_confirm(
+                            frame,
+                            {
+                                "id": static_seq,
+                                "conf": best["conf"],
+                                "box": best.get("box") or (0, 0, 0, 0),
+                            },
+                            raw_dets,
+                        )
+                        static_seq += 1
+                        static_last_recorded = now
+                    static_last_seen = now
+                    print(
+                        f"{'bird' if instant_fire else 'moving bird'} conf={best['conf']:.2f} "
+                        f"streak={streak}/{fire_after} tracks={len(tracker.tracks)}"
+                    )
+                else:
+                    streak = 0
             else:
-                warmup_misses += 1
-                if warmup_misses >= 20:
-                    print("ISP warm-up aborted — no frames from camera.")
-                    warmup_left = 0
-            continue
-        if not ok or frame is None:
-            cap_misses += 1
-            if cap_misses % 25 == 1:
-                print("Frame read failed; retrying …")
-            time.sleep(0.05)
-            continue
-        cap_misses = 0
+                bird_hits = count_birds(result, names, fire_labels, args.conf)
+                bird_count = draw_hits(annotated, result, names, fire_labels, args.conf)
+                if sweep is not None:
+                    sweep.note_birds(len(bird_hits))
+                if bird_hits:
+                    streak += 1
+                    best = max(bird_hits, key=lambda x: x[0])
+                    if (
+                        fresh_infer
+                        and census is not None
+                        and streak >= fire_after
+                        and ((now - static_last_seen) >= 3.0 or (now - static_last_recorded) >= 15.0)
+                    ):
+                        static_dets = detections_from_yolo(
+                            result, names, fire_labels, args.conf, fw, fh, None
+                        )
+                        best_det = max(static_dets, key=lambda d: d["conf"]) if static_dets else None
+                        census.note_confirm(
+                            frame,
+                            {
+                                "id": static_seq,
+                                "conf": best[0],
+                                "box": (best_det["box"] if best_det else (0, 0, 0, 0)),
+                            },
+                            static_dets,
+                        )
+                        static_seq += 1
+                        static_last_recorded = now
+                    static_last_seen = now
+                    print(f"bird detected conf={best[0]:.2f} streak={streak}/{fire_after}")
+                else:
+                    streak = 0
 
-        frame_idx += 1
-        now = time.time()
-        dt_cap = now - last_cap_t
-        last_cap_t = now
-        if dt_cap > 0:
-            inst = 1.0 / dt_cap
-            cap_fps = 0.9 * cap_fps + 0.1 * inst if cap_fps else inst
+            # Small-bird-only frames use the phone sensitivity gap (2/5/10 min).
+            # A class 0 bird keeps the normal gun cooldown.
+            need_cooldown = float(args.cooldown)
+            if sweep is not None and sweep.small_birds_enabled():
+                has_large = _result_has_label(result, names, "bird", args.conf)
+                has_small = _result_has_label(result, names, "unwanted_birds", args.conf)
+                if has_small and not has_large:
+                    need_cooldown = max(need_cooldown, float(sweep.small_birds_cooldown_sec()))
 
-        gray = cv2.GaussianBlur(cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY), (5, 5), 0)
-        motion_mask = make_motion_mask(prev_gray, gray) if prev_gray is not None else None
-        prev_gray = gray
-        fh, fw = frame.shape[:2]
+            if streak >= fire_after and (now - last_fire) >= need_cooldown:
+                lease_ok = True
+                try:
+                    from lease_guard import GUARD as _LEASE
 
-        run_infer = last_result is None or (frame_idx % args.infer_every == 0)
-        if infer_worker is not None:
-            if run_infer:
-                infer_worker.submit(frame)
-            last_result, infer_fps = infer_worker.poll()
-        elif run_infer:
-            kw = dict(conf=args.conf, imgsz=args.imgsz, verbose=False)
-            if type(model).__name__ != "NpuBirdDetector":
-                kw["device"] = "cpu"
-            last_result = model.predict(frame, **kw)[0]
-            dt_inf = now - last_infer_t
-            last_infer_t = now
-            if dt_inf > 0:
-                infer_fps = 0.9 * infer_fps + 0.1 * (1.0 / dt_inf) if infer_fps else (1.0 / dt_inf)
+                    lease_ok = _LEASE.allow_fire()
+                except ImportError:
+                    lease_ok = True
+                if lease_ok and (armed_getter is None or armed_getter()):
+                    accepted = tx_fire() is not False
+                    streak = 0
+                    if accepted:
+                        last_fire = now
+                        total_fires += 1
+                        if census is not None:
+                            census.note_fire()
+                    else:
+                        # Refused or unanswered. The next try is 5s out, not the next frame.
+                        last_fire = now - need_cooldown + 5.0
+                elif not lease_ok:
+                    streak = 0
+                    last_fire = now - need_cooldown + 5.0
 
-            if args.debug and last_result.boxes is not None and len(last_result.boxes):
-                tops = []
-                for box in last_result.boxes[:5]:
-                    lbl = names.get(int(box.cls[0]), "?")
-                    tops.append(f"{lbl}:{float(box.conf[0]):.2f}")
-                print("detections:", ", ".join(tops))
-
-        if last_result is None:
-            _publish_preview(frame)
-            continue
-
-        result = last_result
-        annotated = frame.copy()
-
-        if tracker is not None:
-            raw_dets = detections_from_yolo(
-                result, names, args.target_class, args.conf, fw, fh, motion_mask
+            is_armed = armed_getter() if armed_getter else not getattr(args, "dry_run", False)
+            mode_label = "DRY" if getattr(args, "dry_run", False) else ("ARMED" if is_armed else "SAFE")
+            track_label = f" | trk {len(tracker.tracks)}" if tracker is not None else ""
+            # INSTANT is worth showing: it is the difference between a confirmed flight
+            # path and any box over threshold pulling the trigger.
+            gate_label = " | INSTANT" if instant_fire else ""
+            if held:
+                gate_label += " | HOLD"
+            today_n = 0
+            if census is not None:
+                today_n = int(census.snapshot_dict().get("birds_today") or 0)
+            today_label = f" | today {today_n}" if census is not None else ""
+            hud = (
+                f"cap {cap_fps:4.1f} infer {infer_fps:4.1f} | bird {bird_count}{today_label} | "
+                f"streak {streak}/{fire_after}{track_label}{gate_label} | "
+                f"fires {total_fires} | {mode_label}"
             )
-            confirmed = tracker.update(raw_dets, fw, fh)
-            bird_count = tracker.draw(annotated)
-            if confirmed:
-                streak += 1
-                best = max(confirmed, key=lambda t: t["conf"])
-                print(
-                    f"moving bird conf={best['conf']:.2f} streak={streak}/{args.frames} "
-                    f"tracks={len(tracker.tracks)}"
+            cv2.putText(annotated, hud, (10, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 0), 2)
+
+            # Downscale is inside the guard with the encode: resizing 1080p to the preview
+            # size is not free either, and nothing but the stream consumes the result.
+            if frame_buffer is not None and frame_buffer.wants_jpeg():
+                stream_frame = annotated
+                if (
+                    args.stream_width > 0
+                    and args.stream_height > 0
+                    and (annotated.shape[1], annotated.shape[0])
+                    != (args.stream_width, args.stream_height)
+                ):
+                    stream_frame = cv2.resize(
+                        annotated,
+                        (args.stream_width, args.stream_height),
+                        interpolation=cv2.INTER_AREA,
+                    )
+                boost = getattr(args, "stream_boost", None)
+                if boost:
+                    alpha, beta = boost
+                    stream_frame = cv2.convertScaleAbs(stream_frame, alpha=alpha, beta=beta)
+                ok_jpg, buf = cv2.imencode(
+                    ".jpg", stream_frame, [cv2.IMWRITE_JPEG_QUALITY, args.jpeg_quality]
                 )
-            else:
-                streak = 0
-        else:
-            bird_hits = count_birds(result, names, args.target_class, args.conf)
-            bird_count = draw_hits(annotated, result, names, args.target_class, args.conf)
-            if bird_hits:
-                streak += 1
-                best = max(bird_hits, key=lambda x: x[0])
-                print(f"bird detected conf={best[0]:.2f} streak={streak}/{args.frames}")
-            else:
-                streak = 0
+                if ok_jpg:
+                    frame_buffer.set_jpeg(buf.tobytes())
 
-        if streak >= args.frames and (now - last_fire) >= args.cooldown:
-            if armed_getter is None or armed_getter():
-                tx_fire()
-                last_fire = now
-                total_fires += 1
-                streak = 0
+            if status_out is not None:
+                status_out["cap_fps"] = cap_fps
+                status_out["infer_fps"] = infer_fps
+                status_out["detections"] = bird_count
+                status_out["camera_ok"] = True
+                status_out["last_frame_at"] = last_good_frame_at
+                if census is not None:
+                    status_out.update(census.snapshot_dict())
 
-        is_armed = armed_getter() if armed_getter else not getattr(args, "dry_run", False)
-        mode_label = "DRY" if getattr(args, "dry_run", False) else ("ARMED" if is_armed else "SAFE")
-        track_label = f" | trk {len(tracker.tracks)}" if tracker is not None else ""
-        hud = (
-            f"cap {cap_fps:4.1f} infer {infer_fps:4.1f} | bird {bird_count} | "
-            f"streak {streak}/{args.frames}{track_label} | fires {total_fires} | "
-            f"{mode_label}"
-        )
-        cv2.putText(annotated, hud, (10, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 0), 2)
+            if args.show:
+                cv2.imshow("bird_lora_test", stream_frame)
+                if cv2.waitKey(1) & 0xFF in (ord("q"), 27):
+                    break
 
-        stream_frame = annotated
-        if (
-            args.stream_width > 0
-            and args.stream_height > 0
-            and (annotated.shape[1], annotated.shape[0]) != (args.stream_width, args.stream_height)
-        ):
-            stream_frame = cv2.resize(
-                annotated, (args.stream_width, args.stream_height), interpolation=cv2.INTER_AREA
-            )
-
-        if frame_buffer is not None:
-            boost = getattr(args, "stream_boost", None)
-            if boost:
-                alpha, beta = boost
-                stream_frame = cv2.convertScaleAbs(stream_frame, alpha=alpha, beta=beta)
-            ok_jpg, buf = cv2.imencode(
-                ".jpg", stream_frame, [cv2.IMWRITE_JPEG_QUALITY, args.jpeg_quality]
-            )
-            if ok_jpg:
-                frame_buffer.set_jpeg(buf.tobytes())
-
-        if status_out is not None:
-            status_out["cap_fps"] = cap_fps
-            status_out["infer_fps"] = infer_fps
-            status_out["detections"] = bird_count
-            status_out["camera_ok"] = True
-
-        if args.show:
-            cv2.imshow("bird_lora_test", stream_frame)
-            if cv2.waitKey(1) & 0xFF in (ord("q"), 27):
-                break
-
-    if infer_worker is not None:
-        infer_worker.stop()
+    finally:
+        if infer_worker is not None:
+            infer_worker.stop()
     return total_fires
 
 
@@ -1118,7 +2025,7 @@ def main() -> None:
     parser.add_argument(
         "--source",
         default="imx415",
-        help="imx415|csi (Radxa MIPI), usb|/dev/videoN (Arducam UVC e.g. B0576), file, RTSP",
+        help="imx415|csi (Radxa MIPI), usb|/dev/videoN (UVC), rtsp:// or rtsps:// CCTV URL",
     )
     parser.add_argument(
         "--usb-device",
@@ -1153,16 +2060,40 @@ def main() -> None:
         help="disable motion+track filter (fire on raw YOLO bird class)",
     )
     parser.add_argument(
+        "--instant-fire",
+        action="store_true",
+        help="fire on the first detection over --conf: ignores --frames and the track "
+        "path/confirm gates. Raises false fires; intended for range testing.",
+    )
+    parser.add_argument(
         "--confirm-hits",
         type=int,
         default=2,
         help="moving frames required to confirm a track",
     )
     parser.add_argument(
+        "--confirm-conf",
+        type=float,
+        default=0.50,
+        help="min YOLO conf to confirm BIRD (must be >= --conf)",
+    )
+    parser.add_argument(
         "--min-motion-ratio",
         type=float,
         default=0.002,
-        help="min fraction of changed pixels inside box",
+        help="legacy; confirm uses box path not in-box pixels",
+    )
+    parser.add_argument(
+        "--min-path-net-px",
+        type=float,
+        default=20.0,
+        help="min straight-line travel (px) over trace for directional flight",
+    )
+    parser.add_argument(
+        "--min-path-linearity",
+        type=float,
+        default=0.45,
+        help="net/path ratio (1=straight line, 0.45=zig-zag OK)",
     )
     parser.add_argument(
         "--track-max-distance",
@@ -1224,15 +2155,20 @@ def main() -> None:
         modem.init_lora()
         print("SX1262 ready")
 
-    def tx_fire() -> None:
+    def tx_fire() -> bool:
         nonce = next_nonce()
         wire = build_wire_packet(CMD_FIRE, nonce, DEFAULT_FIRE_PARAMS, target_slot=args.slot)
         assert len(wire) == WIRE_LEN
         if args.dry_run or modem is None:
             print(f"[dry-run] FIRE nonce={nonce} slot={args.slot} ({len(wire)} bytes)")
-            return
+            return True
         print(f"TX FIRE nonce={nonce} slot={args.slot}")
-        modem.transmit(wire)
+        try:
+            modem.transmit(wire)
+        except Exception as exc:
+            print(f"TX FIRE failed: {exc}")
+            return False
+        return True
 
     frame_buffer: FrameBuffer | None = None
     http_server = None
@@ -1241,6 +2177,8 @@ def main() -> None:
         http_server = start_mjpeg_server(frame_buffer, args.stream_host, args.stream_port)
 
     print("Running — Ctrl+C to quit")
+    from bird_census import BirdCensus
+
     try:
         total_fires = run_detection_loop(
             cap=cap,
@@ -1249,6 +2187,7 @@ def main() -> None:
             args=args,
             frame_buffer=frame_buffer,
             tx_fire=tx_fire,
+            census=BirdCensus(),
         )
     except KeyboardInterrupt:
         print("\nInterrupted")

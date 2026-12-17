@@ -30,6 +30,7 @@ Format: `YYYY-MM-DD · [Agent] · message`
 
 | Date | Agent | Update |
 |------|-------|--------|
+| 2026-12-17 | Mobile | **Thunder 1.0.3+8 signed App Bundle.** versionName stays 1.0.3, versionCode is 8. Release AAB rebuilt from the settings-sheet fix and signed with the existing upload key. Not uploaded. |
 | 2026-12-17 | Mobile | **Thunder settings sheet height, same 1.0.3+7.** Settings sizes to its rows, keeps the system inset, and scrolls when the screen is short. Not built, not uploaded. |
 | 2026-12-17 | Mobile | **Thunder terms page layout, same 1.0.3+7.** The accept screen is a branded Thunder Xe1 page with four titled sections and one consent checkbox. The accept requirement sits with the checkbox. Not built, not uploaded. |
 | 2026-12-17 | Mobile | **Thunder terms renders and reinstall routing, same 1.0.3+7.** Terms text is readable in portrait and landscape mock renders. A fresh install with a fake sign-in opens a read-only account dashboard. Not built, not uploaded. |

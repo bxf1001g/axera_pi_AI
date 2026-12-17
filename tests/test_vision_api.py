@@ -49,12 +49,47 @@ class VisionApiTestCase(unittest.TestCase):
             json={"vision_id": "VN-A3F29C10", "pairing_code": "TXE1-7K2M"},
         )
         self.assertEqual(r.status_code, 200)
+        ticket = r.get_json()["pair_ticket"]
         r = self.client.post(
             "/api/pair/complete",
-            json={"vision_id": "VN-A3F29C10", "operator_name": "Test"},
+            json={
+                "vision_id": "VN-A3F29C10",
+                "operator_name": "Test",
+                "pair_ticket": ticket,
+            },
         )
         self.assertEqual(r.status_code, 200)
         return r.get_json()["session_token"]
+
+    def test_pair_ticket_is_single_use(self) -> None:
+        stolen = self.client.post(
+            "/api/pair/complete",
+            json={"vision_id": "VN-A3F29C10", "operator_name": "Other"},
+        )
+        self.assertEqual(stolen.status_code, 403)
+        r = self.client.post(
+            "/api/pair/validate",
+            json={"vision_id": "VN-A3F29C10", "pairing_code": "TXE1-7K2M"},
+        )
+        ticket = r.get_json()["pair_ticket"]
+        first = self.client.post(
+            "/api/pair/complete",
+            json={
+                "vision_id": "VN-A3F29C10",
+                "operator_name": "Test",
+                "pair_ticket": ticket,
+            },
+        )
+        self.assertEqual(first.status_code, 200)
+        second = self.client.post(
+            "/api/pair/complete",
+            json={
+                "vision_id": "VN-A3F29C10",
+                "operator_name": "Other",
+                "pair_ticket": ticket,
+            },
+        )
+        self.assertEqual(second.status_code, 403)
 
     def test_pair_and_status(self) -> None:
         token = self._pair()

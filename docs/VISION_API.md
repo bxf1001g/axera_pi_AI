@@ -42,12 +42,16 @@ opens `http://192.168.4.1`). Pairing code is **not** in this payload.
 
 Body: `{ "vision_id": "VN-A3F29C10", "pairing_code": "TXE1-7K2M" }`
 
-Response `200`: `{ "ok": true }`  
+Response `200`: `{ "ok": true, "pair_ticket": "<one-time>" }`  
 Response `401`: `{ "ok": false, "error": "invalid_code" }`
+
+`pair_ticket` is single-use and expires in 60 seconds. `POST /api/pair/complete` must send that same ticket. A different phone on the LAN cannot complete just because this call succeeded.
 
 ### `POST /api/pair/complete`
 
-Body: `{ "vision_id": "VN-A3F29C10", "operator_name": "Raj" }`
+Body: `{ "vision_id": "VN-A3F29C10", "operator_name": "Raj", "pair_ticket": "<from validate>" }`
+
+Response `403`: `{ "error": "pairing_not_validated" }` when the ticket is missing, used, or expired.
 
 Response `200`:
 

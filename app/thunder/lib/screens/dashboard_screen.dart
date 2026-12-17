@@ -1024,7 +1024,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen>
                   context.push('/secret');
                 },
               ),
-              if (GoogleAuth.currentUser != null)
+              if (GoogleAuth.currentUser != null) ...[
                 ListTile(
                   leading: const Icon(Icons.logout),
                   title: const Text('Sign out'),
@@ -1035,6 +1035,51 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen>
                     if (context.mounted) context.go('/login');
                   },
                 ),
+                ListTile(
+                  leading: const Icon(Icons.delete_forever_outlined),
+                  title: const Text('Delete account'),
+                  subtitle: const Text('Removes this Google login from Thunder'),
+                  onTap: () async {
+                    Navigator.pop(ctx);
+                    final ok = await showDialog<bool>(
+                      context: context,
+                      builder: (dialogContext) => AlertDialog(
+                        title: const Text('Delete account?'),
+                        content: const Text(
+                          'This removes your Google sign-in from Thunder and the device list saved to this account. The box itself is not erased. You will type the device code again on the next phone. This cannot be undone.',
+                        ),
+                        actions: [
+                          TextButton(
+                            onPressed: () => Navigator.pop(dialogContext, false),
+                            child: const Text('Cancel'),
+                          ),
+                          TextButton(
+                            onPressed: () => Navigator.pop(dialogContext, true),
+                            child: const Text('Delete account'),
+                          ),
+                        ],
+                      ),
+                    );
+                    if (ok != true || !context.mounted) return;
+                    try {
+                      await deleteAccount(ref);
+                      if (context.mounted) context.go('/login');
+                    } catch (error) {
+                      if (!context.mounted) return;
+                      final raw = error.toString();
+                      final fromAuth = GoogleAuth.messageFor(error);
+                      final message = raw.contains('permission-denied')
+                          ? 'Could not delete the cloud profile. Deploy the updated Firestore rules, then try again.'
+                          : (fromAuth.isEmpty
+                              ? 'Could not delete the account.'
+                              : fromAuth);
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(content: Text(message)),
+                      );
+                    }
+                  },
+                ),
+              ],
             ],
           ),
         ),

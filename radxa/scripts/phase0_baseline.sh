@@ -30,9 +30,10 @@ if [[ -n "$vid" ]]; then
   curl -sf --max-time 5 -X POST http://127.0.0.1:8080/api/pair/validate \
     -H "Content-Type: application/json" \
     -d "{\"pairing_code\":\"$PAIR_CODE\",\"vision_id\":\"$vid\"}" >/tmp/phase0_pair_val.json 2>/dev/null || true
+  ticket=$(python3 -c "import json; print(json.load(open('/tmp/phase0_pair_val.json')).get('pair_ticket',''))" 2>/dev/null || true)
   curl -sf --max-time 5 -X POST http://127.0.0.1:8080/api/pair/complete \
     -H "Content-Type: application/json" \
-    -d "{\"vision_id\":\"$vid\",\"operator_name\":\"phase0\"}" >/tmp/phase0_pair.json 2>/dev/null || true
+    -d "{\"vision_id\":\"$vid\",\"operator_name\":\"phase0\",\"pair_ticket\":\"${ticket:-}\"}" >/tmp/phase0_pair.json 2>/dev/null || true
   TOKEN=$(python3 -c "import json; print(json.load(open('/tmp/phase0_pair.json')).get('session_token',''))" 2>/dev/null || true)
 fi
 

@@ -1,0 +1,189 @@
+rules_version = '2';
+// Thunder phone rules. Deploy this file before the Play build is used.
+// The Gmail allow on /leases stays so the live admin is not locked out.
+// Remove that email only after that account has the admin custom claim.
+//
+// ===============================================================
+// Assumed Data Model
+// ===============================================================
+//
+// Collection: users
+// Document ID: Firebase Auth uid
+// Fields:
+//   - uid: string (required, immutable, 1-128, must equal auth uid and the document id)
+//   - email: string (required, max 200, must equal the verified auth token email)
+//   - displayName: string (required, 0-120)
+//   - photoUrl: string (required, empty or https URL, max 2048)
+//   - createdAt: timestamp (required, immutable, must equal request.time on create)
+//   - updatedAt: timestamp (required, must equal request.time)
+//
+// Collection: users/{uid}/devices
+// Document ID: vision id VN- + 8 hex characters
+// Fields:
+//   - deviceId: string (required, immutable, must equal the document id)
+//   - operatorName: string (required, 0-60)
+//   - createdAt: timestamp (required, immutable, must equal request.time on create)
+// Pairing codes are not stored. The phone keeps them in the device keystore.
+//   - updatedAt: timestamp (required, must equal request.time)
+//
+// Collection: fleet
+// Document ID: {auth uid}_{vision id}
+// Fields:
+//   - deviceId: string (required, immutable, VN- + 8 hex, must match the id suffix)
+//   - ownerUid: string (required, immutable, 1-128, must equal auth uid)
+//   - status: string (required, 'online' or 'offline')
+//   - link: string (required, 'wifi', '4g', or 'unknown')
+//   - statusAt: timestamp (required, must equal request.time)
+//
+// Admin read uses the Auth custom claim admin == true. The phone cannot set that claim.
+// The phone lists users/{uid}/devices for the signed-in account. That list is
+// allowed because every document under that uid is readable by its owner.
+// A later admin screen should treat status online as live only while statusAt
+// is inside the last 2 minutes.
+//
+// ===============================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return isAuthenticated()
+        && request.auth.token.admin == true
+        && request.auth.token.email_verified == true;
+    }
+
+    function uidUnchanged() {
+      return request.resource.data.uid == resource.data.uid;
+    }
+
+    function hasOnlyAllowedFields(fields) {
+      return request.resource.data.keys().hasOnly(fields);
+    }
+
+    function isValidEmail(email) {
+      return email is string
+        && email.size() <= 200
+        && email.matches('^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$');
+    }
+
+    function isValidPhotoUrl(url) {
+      return url is string
+        && url.size() <= 2048
+        && (url.size() == 0 || url.matches('^https://.*'));
+    }
+
+    function isValidUser(data) {
+      return hasOnlyAllowedFields(['uid', 'email', 'displayName', 'photoUrl', 'createdAt', 'updatedAt'])
+        && data.uid is string
+        && data.uid.size() > 0
+        && data.uid.size() <= 128
+        && data.uid == request.auth.uid
+        && isValidEmail(data.email)
+        && data.email == request.auth.token.email
+        && data.displayName is string
+        && data.displayName.size() <= 120
+        && isValidPhotoUrl(data.photoUrl)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp
+        && data.updatedAt == request.time;
+    }
+
+    function isValidDevice(data) {
+      return hasOnlyAllowedFields(['deviceId', 'operatorName', 'createdAt', 'updatedAt'])
+        && data.deviceId is string
+        && data.deviceId.matches('^VN-[A-F0-9]{8}$')
+        && data.operatorName is string
+        && data.operatorName.size() <= 60
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp
+        && data.updatedAt == request.time;
+    }
+
+    function isValidFleet(data) {
+      return hasOnlyAllowedFields(['deviceId', 'ownerUid', 'status', 'link', 'statusAt'])
+        && data.deviceId is string
+        && data.deviceId.matches('^VN-[A-F0-9]{8}$')
+        && data.ownerUid is string
+        && data.ownerUid.size() > 0
+        && data.ownerUid.size() <= 128
+        && data.ownerUid == request.auth.uid
+        && (data.status == 'online' || data.status == 'offline')
+        && (data.link == 'wifi' || data.link == '4g' || data.link == 'unknown')
+        && data.statusAt is timestamp
+        && data.statusAt == request.time;
+    }
+
+    match /users/{uid} {
+      allow read: if isOwner(uid) || isAdmin();
+      allow create: if isOwner(uid)
+        && request.auth.token.email_verified == true
+        && isValidUser(request.resource.data)
+        && request.resource.data.uid == uid
+        && request.resource.data.createdAt == request.time;
+      allow update: if isOwner(uid)
+        && request.auth.token.email_verified == true
+        && isValidUser(request.resource.data)
+        && request.resource.data.uid == uid
+        && uidUnchanged()
+        && request.resource.data.createdAt == resource.data.createdAt;
+      allow delete: if isOwner(uid);
+
+      match /devices/{deviceId} {
+        allow read: if isOwner(uid) || isAdmin();
+        allow create: if isOwner(uid)
+          && request.auth.token.email_verified == true
+          && isValidDevice(request.resource.data)
+          && request.resource.data.deviceId == deviceId
+          && request.resource.data.createdAt == request.time;
+        allow update: if isOwner(uid)
+          && request.auth.token.email_verified == true
+          && isValidDevice(request.resource.data)
+          && request.resource.data.deviceId == deviceId
+          && request.resource.data.deviceId == resource.data.deviceId
+          && request.resource.data.createdAt == resource.data.createdAt;
+        allow delete: if isOwner(uid);
+      }
+    }
+
+    match /fleet/{fleetId} {
+      allow read: if isAdmin()
+        || (isAuthenticated() && resource.data.ownerUid == request.auth.uid);
+      allow create: if isAuthenticated()
+        && request.auth.token.email_verified == true
+        && isValidFleet(request.resource.data)
+        && fleetId == request.auth.uid + '_' + request.resource.data.deviceId;
+      allow update: if isAuthenticated()
+        && request.auth.token.email_verified == true
+        && resource.data.ownerUid == request.auth.uid
+        && isValidFleet(request.resource.data)
+        && fleetId == request.auth.uid + '_' + request.resource.data.deviceId
+        && request.resource.data.ownerUid == resource.data.ownerUid
+        && request.resource.data.deviceId == resource.data.deviceId;
+      allow delete: if isAuthenticated()
+        && resource.data.ownerUid == request.auth.uid;
+    }
+
+    // Rental leases mirrored from AWS billing (Admin SDK writes).
+    // Ops console may read; clients must not write.
+    match /leases/{deviceUid} {
+      allow read: if isAuthenticated()
+        && request.auth.token.email_verified == true
+        && (
+          isAdmin()
+          || request.auth.token.email.lower() == 'bxf1001@gmail.com'
+        );
+      allow write: if false;
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

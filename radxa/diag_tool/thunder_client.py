@@ -110,7 +110,7 @@ class ThunderClient:
 
     def pair(self, vision_id: str, pairing_code: str, operator: str = DEFAULT_OPERATOR) -> None:
         self.vision_id = vision_id.upper()
-        self._request(
+        validated = self._request(
             "POST",
             "/api/pair/validate",
             {"vision_id": self.vision_id, "pairing_code": pairing_code.strip().upper()},
@@ -119,7 +119,11 @@ class ThunderClient:
         res = self._request(
             "POST",
             "/api/pair/complete",
-            {"vision_id": self.vision_id, "operator_name": operator},
+            {
+                "vision_id": self.vision_id,
+                "operator_name": operator,
+                "pair_ticket": str(validated.get("pair_ticket") or ""),
+            },
             auth=False,
         )
         token = res.get("session_token")

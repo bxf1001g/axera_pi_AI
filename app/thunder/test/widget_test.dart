@@ -7,6 +7,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:axonyx_thunder/app.dart';
 import 'package:axonyx_thunder/storage/secure_creds.dart';
+import 'package:axonyx_thunder/widgets/settings_sheet.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -27,7 +28,8 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('dashboard loads without Ref/bool null crash', (WidgetTester tester) async {
+  testWidgets('dashboard loads without Ref/bool null crash',
+      (WidgetTester tester) async {
     SecureCreds.useMemoryForTests();
     addTearDown(SecureCreds.resetForTests);
     SharedPreferences.setMockInitialValues({
@@ -62,7 +64,8 @@ void main() {
     expect(find.text('Device code'), findsOneWidget);
     final sheetTop = tester.getTopLeft(find.byType(BottomSheet)).dy;
     final screen = tester.getSize(find.byType(Scaffold).first).height;
-    expect(sheetTop, lessThan(screen), reason: 'sheetTop=$sheetTop screen=$screen');
+    expect(sheetTop, lessThan(screen),
+        reason: 'sheetTop=$sheetTop screen=$screen');
     final signOut = tester.getRect(find.text('Sign out'));
     expect(signOut.bottom, lessThanOrEqualTo(screen));
     expect(find.text('EDIT PARAMS', skipOffstage: false), findsNothing);
@@ -115,9 +118,7 @@ void main() {
     final sheetPad = MediaQuery.viewPaddingOf(
       tester.element(find.text('Sign out')),
     );
-    final listRect = tester.getRect(
-      find.ancestor(of: find.text('Sign out'), matching: find.byType(ListView)),
-    );
+    final listRect = tester.getRect(find.byKey(SettingsSheet.sheetKey));
     expect(
       signOut.bottom,
       lessThanOrEqualTo(screen - 48),

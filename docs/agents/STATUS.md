@@ -30,6 +30,7 @@ Format: `YYYY-MM-DD · [Agent] · message`
 
 | Date | Agent | Update |
 |------|-------|--------|
+| 2026-12-17 | Mobile | **Thunder settings sheet height, same 1.0.3+7.** Settings sizes to its rows, keeps the system inset, and scrolls when the screen is short. Not built, not uploaded. |
 | 2026-12-17 | Mobile | **Thunder terms page layout, same 1.0.3+7.** The accept screen is a branded Thunder Xe1 page with four titled sections and one consent checkbox. The accept requirement sits with the checkbox. Not built, not uploaded. |
 | 2026-12-17 | Mobile | **Thunder terms renders and reinstall routing, same 1.0.3+7.** Terms text is readable in portrait and landscape mock renders. A fresh install with a fake sign-in opens a read-only account dashboard. Not built, not uploaded. |
 | 2026-12-17 | Mobile | **Thunder account overview after reinstall, same 1.0.3+7.** A signed-in phone with no local device code opens a read-only list of boxes saved on that Google account. Controls stay off. Terms page layout updated for large text and landscape. Not built, not uploaded. |

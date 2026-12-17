@@ -8,6 +8,7 @@ import '../models/gun_params.dart';
 import '../models/pairing_payload.dart';
 import '../models/vision_node.dart';
 import '../providers/connection_provider.dart';
+import '../services/account_catalog.dart';
 import '../services/api_errors.dart';
 import '../services/device_claim.dart';
 import '../services/fleet_directory.dart';
@@ -17,6 +18,9 @@ import '../storage/secure_creds.dart';
 import '../storage/session_store.dart';
 
 enum AutoPairResult { paired, needsCode, notFound }
+
+/// Where the signed-in account's box list stands. Idle means not looked up.
+enum AccountLookup { idle, loading, ready, empty, error }
 
 class SetupState {
   const SetupState({
@@ -33,6 +37,11 @@ class SetupState {
     this.addingDevice = false,
     this.roster = const [],
     this.termsAccepted = false,
+    this.accountLookup = AccountLookup.idle,
+    this.accountDevices = const [],
+    this.accountUid = '',
+    this.selectedAccountDeviceId,
+    this.accountError,
     this.error,
   });
 
@@ -49,6 +58,11 @@ class SetupState {
   final bool addingDevice;
   final List<PairedDevice> roster;
   final bool termsAccepted;
+  final AccountLookup accountLookup;
+  final List<OwnedDevice> accountDevices;
+  final String accountUid;
+  final String? selectedAccountDeviceId;
+  final String? accountError;
   final String? error;
 
   ActuatorGun? get currentGun {
@@ -79,8 +93,15 @@ class SetupState {
     bool? addingDevice,
     List<PairedDevice>? roster,
     bool? termsAccepted,
+    AccountLookup? accountLookup,
+    List<OwnedDevice>? accountDevices,
+    String? accountUid,
+    String? selectedAccountDeviceId,
+    String? accountError,
     String? error,
     bool clearError = false,
+    bool clearAccountError = false,
+    bool clearSelectedAccountDevice = false,
   }) {
     return SetupState(
       ready: ready ?? this.ready,
@@ -96,6 +117,13 @@ class SetupState {
       addingDevice: addingDevice ?? this.addingDevice,
       roster: roster ?? this.roster,
       termsAccepted: termsAccepted ?? this.termsAccepted,
+      accountLookup: accountLookup ?? this.accountLookup,
+      accountDevices: accountDevices ?? this.accountDevices,
+      accountUid: accountUid ?? this.accountUid,
+      selectedAccountDeviceId: clearSelectedAccountDevice
+          ? null
+          : (selectedAccountDeviceId ?? this.selectedAccountDeviceId),
+      accountError: clearAccountError ? null : (accountError ?? this.accountError),
       error: clearError ? null : (error ?? this.error),
     );
   }
@@ -107,6 +135,9 @@ class SetupNotifier extends StateNotifier<SetupState> {
   }
 
   final Ref _ref;
+  var _accountLoadGen = 0;
+
+  AccountCatalog get _catalog => _ref.read(accountCatalogProvider);
 
   /// Always the live API for the current connection (do not cache across switches).
   ThunderApi get _api => _ref.read(thunderApiProvider);
@@ -116,6 +147,73 @@ class SetupNotifier extends StateNotifier<SetupState> {
   static const _keyVision = SessionStore.visionNode;
   static const _keyGuns = SessionStore.guns;
   static const _keySecret = SessionStore.pairingSecret;
+
+  /// Boxes saved for the signed-in account. Device codes are not read or stored.
+  Future<void> loadAccountOverview() async {
+    final gen = ++_accountLoadGen;
+    final uid = _catalog.signedInUid;
+    if (uid == null || uid.isEmpty) {
+      if (!mounted || gen != _accountLoadGen) return;
+      state = state.copyWith(
+        accountLookup: AccountLookup.idle,
+        accountDevices: const [],
+        accountUid: '',
+        clearAccountError: true,
+        clearSelectedAccountDevice: true,
+      );
+      return;
+    }
+    final switched = state.accountUid.isNotEmpty && state.accountUid != uid;
+    state = state.copyWith(
+      accountLookup: AccountLookup.loading,
+      accountUid: uid,
+      accountDevices: switched ? const [] : state.accountDevices,
+      clearAccountError: true,
+      clearSelectedAccountDevice: switched,
+    );
+    try {
+      final devices = await _catalog.loadOwned(uid);
+      if (!mounted || gen != _accountLoadGen) return;
+      if (_catalog.signedInUid != uid) return;
+      final selected = devices.isEmpty
+          ? null
+          : (devices.any((d) => d.deviceId == state.selectedAccountDeviceId)
+              ? state.selectedAccountDeviceId
+              : devices.first.deviceId);
+      state = state.copyWith(
+        accountLookup:
+            devices.isEmpty ? AccountLookup.empty : AccountLookup.ready,
+        accountDevices: devices,
+        accountUid: uid,
+        selectedAccountDeviceId: selected,
+        clearSelectedAccountDevice: selected == null,
+        clearAccountError: true,
+      );
+    } catch (_) {
+      if (!mounted || gen != _accountLoadGen) return;
+      state = state.copyWith(
+        accountLookup: AccountLookup.error,
+        accountError: 'Could not load the boxes on this account.',
+      );
+    }
+  }
+
+  /// Highlights one owned box. Does not connect or unlock controls.
+  void selectAccountDevice(String deviceId) {
+    if (!state.accountDevices.any((d) => d.deviceId == deviceId)) return;
+    state = state.copyWith(selectedAccountDeviceId: deviceId);
+  }
+
+  void clearAccountOverview() {
+    _accountLoadGen++;
+    state = state.copyWith(
+      accountLookup: AccountLookup.idle,
+      accountDevices: const [],
+      accountUid: '',
+      clearAccountError: true,
+      clearSelectedAccountDevice: true,
+    );
+  }
 
   /// Pull devices saved for this Google account and open the newest one.
   ///
@@ -977,10 +1075,25 @@ class SetupNotifier extends StateNotifier<SetupState> {
 String homeForSetup(SetupState setup) {
   if (!setup.ready) return '/';
   if (setup.setupComplete) return '/dashboard';
+  switch (setup.accountLookup) {
+    case AccountLookup.loading:
+    case AccountLookup.error:
+    case AccountLookup.empty:
+      return '/account';
+    case AccountLookup.ready:
+      if (setup.accountDevices.isNotEmpty) return '/account';
+      return '/wifi';
+    case AccountLookup.idle:
+      break;
+  }
   final savedId = setup.pairingPayload?.id ?? '';
   if (savedId.isNotEmpty) return '/secret';
   return '/wifi';
 }
+
+final accountCatalogProvider = Provider<AccountCatalog>(
+  (ref) => FirestoreAccountCatalog(),
+);
 
 final setupProvider =
     StateNotifierProvider<SetupNotifier, SetupState>((ref) {

@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
 import '../providers/setup_provider.dart';
+import '../screens/account_overview_screen.dart';
 import '../screens/add_guns_screen.dart';
 import '../screens/birds_screen.dart';
 import '../screens/dashboard_screen.dart';
@@ -61,7 +62,13 @@ final appRouterProvider = Provider<GoRouter>((ref) {
       if (GoogleAuth.ready) {
         final signedIn = GoogleAuth.currentUser != null;
         if (!signedIn && loc != '/' && loc != '/login') return '/login';
-        if (signedIn && loc == '/login') return homeForSetup(setup);
+        if (signedIn && loc == '/login') {
+          if (!setup.setupComplete &&
+              setup.accountLookup == AccountLookup.idle) {
+            return '/account';
+          }
+          return homeForSetup(setup);
+        }
       }
       if (loc == '/lock-test') return '/config';
             if (loc == '/guns' || loc == '/discover-guns' || loc == '/scan-gun') {
@@ -77,6 +84,7 @@ final appRouterProvider = Provider<GoRouter>((ref) {
           '/subscription',
           '/secret',
           '/devices',
+          '/account',
         };
         // Production is 4G-only — permanently drop farm Wi-Fi / LAN connection screens.
         if (loc == '/connection' || loc == '/farm-wifi') return '/dashboard';
@@ -108,6 +116,7 @@ final appRouterProvider = Provider<GoRouter>((ref) {
       GoRoute(path: '/', builder: (_, __) => const SplashScreen()),
       GoRoute(path: '/terms', builder: (_, __) => const TermsScreen()),
       GoRoute(path: '/login', builder: (_, __) => const LoginScreen()),
+      GoRoute(path: '/account', builder: (_, __) => const AccountOverviewScreen()),
       GoRoute(path: '/wifi', builder: (_, __) => const WifiGuideScreen()),
       GoRoute(
         path: '/scan',

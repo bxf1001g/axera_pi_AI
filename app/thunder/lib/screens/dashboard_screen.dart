@@ -1002,7 +1002,10 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen>
             child: ListView(
               padding: const EdgeInsets.fromLTRB(12, 16, 12, 12),
               children: [
-              Text('SETTINGS', style: labelCaps(context)),
+              Semantics(
+                header: true,
+                child: Text('SETTINGS', style: labelCaps(context)),
+              ),
               const SizedBox(height: 8),
               ListTile(
                 leading: const Icon(Icons.devices_other),
@@ -1054,8 +1057,10 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen>
                       context: context,
                       builder: (dialogContext) => AlertDialog(
                         title: const Text('Delete account?'),
-                        content: const Text(
-                          'This removes your Google sign-in from Thunder and the device list saved to this account. The box itself is not erased. You will type the device code again on the next phone. This cannot be undone.',
+                        content: const SingleChildScrollView(
+                          child: Text(
+                            'This removes your Google sign-in from Thunder and the device list saved to this account. The box itself is not erased. You will type the device code again on the next phone. This cannot be undone.',
+                          ),
                         ),
                         actions: [
                           TextButton(

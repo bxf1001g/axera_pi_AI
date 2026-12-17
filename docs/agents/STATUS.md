@@ -30,6 +30,7 @@ Format: `YYYY-MM-DD · [Agent] · message`
 
 | Date | Agent | Update |
 |------|-------|--------|
+| 2026-12-17 | Mobile | **Thunder account overview after reinstall, same 1.0.3+7.** A signed-in phone with no local device code opens a read-only list of boxes saved on that Google account. Controls stay off. Terms page layout updated for large text and landscape. Not built, not uploaded. |
 | 2026-12-17 | Mobile | **Thunder 1.0.3+7 terms page.** The accept screen lists the farm-use, one-year warranty, no-guarantee, and fog clauses, and blocks the app until the user accepts. Not uploaded. |
 | 2026-12-17 | Mobile | **Thunder 1.0.3+6 UI before the next Play upload.** Add-gun keeps the Gun ID field on screen in landscape, dashboard and gun settings clear the system navigation bar, settings includes Sign out, and first launch asks the user to accept the one confirmed terms sentence. Not uploaded. |
 | 2026-12-17 | Mobile | **Thunder 1.0.3+5 for Play automatic protection.** minSdk is 24 in the manifest and Gradle. versionName stays 1.0.3, versionCode is 5. Release AAB rebuilt with the upload keystore and not uploaded. |

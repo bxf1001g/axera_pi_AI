@@ -17,6 +17,7 @@ Future<void> signOutAccount(WidgetRef ref) async {
   );
   await GoogleAuth.signOut();
   FleetDirectory.resetMemory();
+  ref.read(setupProvider.notifier).clearAccountOverview();
 }
 
 /// Deletes the Firebase user and the Thunder profile this app created.

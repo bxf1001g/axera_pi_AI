@@ -22,6 +22,9 @@ void main() {
     expect(find.text('AXONYX THUNDER'), findsOneWidget);
     await tester.pump(const Duration(seconds: 5));
     await tester.pump(const Duration(seconds: 1));
+    expect(find.text('Terms and conditions'), findsWidgets);
+    expect(find.text('I accept these terms'), findsOneWidget);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('dashboard loads without Ref/bool null crash', (WidgetTester tester) async {

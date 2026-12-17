@@ -2,7 +2,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
-import '../providers/connection_provider.dart';
 import '../providers/setup_provider.dart';
 import '../services/fleet_directory.dart';
 import '../services/google_auth.dart';
@@ -29,12 +28,9 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
       var saved = false;
       try {
         saved = await FleetDirectory.saveSignedInUser();
-        await ref.read(setupProvider.notifier).restoreFromCloud(
-              onRemote: (claim) => applyClaimedRemote(
-                ref.read(connectionProvider.notifier),
-                claim,
-              ),
-            );
+        if (!ref.read(setupProvider).setupComplete) {
+          await ref.read(setupProvider.notifier).loadAccountOverview();
+        }
         await _rememberKnownDevices();
       } catch (_) {
         saved = false;
@@ -73,7 +69,8 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final bottom = MediaQuery.paddingOf(context).bottom;
+    final bottom = MediaQuery.viewPaddingOf(context).bottom;
+    final short = MediaQuery.sizeOf(context).height < 520;
     return Scaffold(
       backgroundColor: const Color(0xFF2A0A0C),
       body: Container(
@@ -84,56 +81,19 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
             colors: [Color(0xFF4A1214), Color(0xFF2A0A0C)],
           ),
         ),
-        child: Column(
-          children: [
-            Expanded(
-              child: const SafeArea(
-                bottom: false,
-                child: Center(
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Text(
-                        'AXONYX',
-                        style: TextStyle(
-                          color: Colors.white,
-                          fontSize: 34,
-                          fontWeight: FontWeight.w300,
-                          letterSpacing: 10,
-                        ),
-                      ),
-                      SizedBox(height: 6),
-                      Text(
-                        'THUNDER',
-                        style: TextStyle(
-                          color: Colors.white,
-                          fontSize: 34,
-                          fontWeight: FontWeight.w800,
-                          letterSpacing: 10,
-                        ),
-                      ),
-                      SizedBox(height: 18),
-                      SizedBox(
-                        width: 36,
-                        height: 2,
-                        child: ColoredBox(color: Color(0xFFC0392B)),
-                      ),
-                      SizedBox(height: 18),
-                      Text(
-                        'CROP PROTECTION',
-                        style: TextStyle(
-                          color: Color(0xFFD9BFBB),
-                          fontSize: 12,
-                          letterSpacing: 3.2,
-                          fontWeight: FontWeight.w500,
-                        ),
-                      ),
-                    ],
-                  ),
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final brand = const SafeArea(
+              bottom: false,
+              child: Padding(
+                padding: EdgeInsets.symmetric(horizontal: 24, vertical: 20),
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: _LoginBrand(),
                 ),
               ),
-            ),
-            Container(
+            );
+            final sheet = Container(
               width: double.infinity,
               decoration: const BoxDecoration(
                 color: ThunderColors.paperWhite,
@@ -185,10 +145,75 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                   ),
                 ],
               ),
-            ),
-          ],
+            );
+            if (short || constraints.maxHeight < 520) {
+              return SingleChildScrollView(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    brand,
+                    sheet,
+                  ],
+                ),
+              );
+            }
+            return Column(
+              children: [
+                Expanded(child: Center(child: brand)),
+                sheet,
+              ],
+            );
+          },
         ),
       ),
+    );
+  }
+}
+
+class _LoginBrand extends StatelessWidget {
+  const _LoginBrand();
+
+  @override
+  Widget build(BuildContext context) {
+    return const Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text(
+          'AXONYX',
+          style: TextStyle(
+            color: Colors.white,
+            fontSize: 34,
+            fontWeight: FontWeight.w300,
+            letterSpacing: 10,
+          ),
+        ),
+        SizedBox(height: 6),
+        Text(
+          'THUNDER',
+          style: TextStyle(
+            color: Colors.white,
+            fontSize: 34,
+            fontWeight: FontWeight.w800,
+            letterSpacing: 10,
+          ),
+        ),
+        SizedBox(height: 18),
+        SizedBox(
+          width: 36,
+          height: 2,
+          child: ColoredBox(color: Color(0xFFC0392B)),
+        ),
+        SizedBox(height: 18),
+        Text(
+          'CROP PROTECTION',
+          style: TextStyle(
+            color: Color(0xFFD9BFBB),
+            fontSize: 12,
+            letterSpacing: 3.2,
+            fontWeight: FontWeight.w500,
+          ),
+        ),
+      ],
     );
   }
 }
@@ -201,7 +226,10 @@ class _GoogleButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Material(
+    return Semantics(
+      button: true,
+      label: 'Continue with Google',
+      child: Material(
       color: Colors.white,
       borderRadius: BorderRadius.circular(8),
       child: InkWell(
@@ -238,6 +266,7 @@ class _GoogleButton extends StatelessWidget {
                 ),
         ),
       ),
+    ),
     );
   }
 }

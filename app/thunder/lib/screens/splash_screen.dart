@@ -2,7 +2,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
-import '../providers/connection_provider.dart';
 import '../providers/setup_provider.dart';
 import '../services/google_auth.dart';
 import '../theme/thunder_theme.dart';
@@ -40,13 +39,10 @@ class _SplashScreenState extends ConsumerState<SplashScreen>
         context.go('/login');
         return;
       }
-      if (GoogleAuth.ready && GoogleAuth.currentUser != null) {
-        await ref.read(setupProvider.notifier).restoreFromCloud(
-              onRemote: (claim) => applyClaimedRemote(
-                ref.read(connectionProvider.notifier),
-                claim,
-              ),
-            );
+      if (GoogleAuth.ready &&
+          GoogleAuth.currentUser != null &&
+          !ref.read(setupProvider).setupComplete) {
+        await ref.read(setupProvider.notifier).loadAccountOverview();
         if (!mounted) return;
       }
       context.go(homeForSetup(ref.read(setupProvider)));

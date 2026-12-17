@@ -1,0 +1,4 @@
+storePassword=
+keyPassword=
+keyAlias=upload
+storeFile=C:/Users/Axonyx/.axonyx/thunder-upload.jks

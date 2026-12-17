@@ -13,9 +13,10 @@ curl -s -X POST http://127.0.0.1:8080/api/pair/validate \
   -H "Content-Type: application/json" \
   -d '{"vision_id":"VN-A3F29C10","pairing_code":"TXE1-7K2M"}'
 
+# Copy pair_ticket from the validate response into complete.
 curl -s -X POST http://127.0.0.1:8080/api/pair/complete \
   -H "Content-Type: application/json" \
-  -d '{"vision_id":"VN-A3F29C10","operator_name":"Raj"}'
+  -d '{"vision_id":"VN-A3F29C10","operator_name":"Raj","pair_ticket":"<pair_ticket>"}'
 ```
 
 Save `session_token` from the response.

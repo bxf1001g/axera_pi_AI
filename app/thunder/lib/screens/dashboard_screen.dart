@@ -22,6 +22,7 @@ import '../widgets/bird_traffic_chart.dart';
 import '../widgets/preview_controls.dart';
 import '../widgets/cubie_link_banner.dart';
 import '../widgets/remote_video_view.dart';
+import '../widgets/settings_sheet.dart';
 import '../widgets/thunder_widgets.dart';
 
 class DashboardScreen extends ConsumerStatefulWidget {
@@ -71,19 +72,19 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen>
         ref.read(setupProvider.notifier).syncGunsFromCubie();
       }
       if (ref.read(connectionProvider).mode == ConnectionMode.remote) return;
-      if (next.cubieReachable &&
-          next.staIp != null &&
-          next.staIp!.isNotEmpty) {
+      if (next.cubieReachable && next.staIp != null && next.staIp!.isNotEmpty) {
         final url = normalizeCubieBaseUrl(next.staIp!);
         final host = Uri.tryParse(url)?.host ?? '';
         if (isCameraSideHost(host)) return;
         final conn = ref.read(connectionProvider);
         if (conn.baseUrl != url || conn.farmLanUrl != url) {
           final notifier = ref.read(connectionProvider.notifier);
-          notifier.saveFarmLan(
+          notifier
+              .saveFarmLan(
             lanUrl: url,
             ssid: next.staSsid ?? conn.farmSsid,
-          ).then((_) async {
+          )
+              .then((_) async {
             if (conn.baseUrl != url) {
               await notifier.useFarmLan();
               if (!context.mounted) return;
@@ -98,9 +99,8 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen>
     final guns = setup.guns;
     final operator = setup.operatorName;
     final remote = ref.watch(connectionProvider).mode == ConnectionMode.remote;
-    final setupNote = remote
-        ? null
-        : _farmerSetupNote(setup.error, status.cubieReachable);
+    final setupNote =
+        remote ? null : _farmerSetupNote(setup.error, status.cubieReachable);
     final cam2 = ref.watch(cameraStreamUrlProvider(2));
 
     return Scaffold(
@@ -132,7 +132,8 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen>
         child: ListView(
           padding: const EdgeInsets.fromLTRB(16, 16, 16, 24),
           children: [
-            if (_visionMismatch(setup.visionNode?.id, status.cubieVisionId)) ...[
+            if (_visionMismatch(
+                setup.visionNode?.id, status.cubieVisionId)) ...[
               _wrongBoxBanner(
                 context,
                 expected: setup.visionNode?.id ?? '',
@@ -173,7 +174,8 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen>
               const SizedBox(height: 8),
               Text(
                 setupNote,
-                style: const TextStyle(color: ThunderColors.danger, fontSize: 13),
+                style:
+                    const TextStyle(color: ThunderColors.danger, fontSize: 13),
               ),
             ],
             const SizedBox(height: 16),
@@ -439,8 +441,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen>
           padding: EdgeInsets.fromLTRB(14, 14, 14, 14),
           child: Row(
             children: [
-              Icon(Icons.warning_amber_rounded,
-                  color: Colors.white, size: 28),
+              Icon(Icons.warning_amber_rounded, color: Colors.white, size: 28),
               SizedBox(width: 12),
               Expanded(
                 child: Column(
@@ -673,7 +674,8 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen>
               color: ThunderColors.amberAlert, size: 20),
           const SizedBox(width: 10),
           Expanded(
-            child: Text(text, style: const TextStyle(fontSize: 13, height: 1.3)),
+            child:
+                Text(text, style: const TextStyle(fontSize: 13, height: 1.3)),
           ),
         ],
       ),
@@ -736,7 +738,8 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen>
                 ),
               ),
               Container(
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
                 decoration: BoxDecoration(
                   color: color.withValues(alpha: 0.12),
                   borderRadius: BorderRadius.circular(20),
@@ -801,7 +804,8 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen>
   }
 
   Widget _activityRow(String raw) {
-    final match = RegExp(r'^\[(\d{1,2}:\d{2})(?::\d{2})?\]\s*(.*)$').firstMatch(raw);
+    final match =
+        RegExp(r'^\[(\d{1,2}:\d{2})(?::\d{2})?\]\s*(.*)$').firstMatch(raw);
     final time = match?.group(1) ?? '';
     final text = _farmerEvent(match?.group(2) ?? raw);
     return Padding(
@@ -821,7 +825,8 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen>
             ),
           ),
           Expanded(
-            child: Text(text, style: const TextStyle(fontSize: 13, height: 1.3)),
+            child:
+                Text(text, style: const TextStyle(fontSize: 13, height: 1.3)),
           ),
         ],
       ),
@@ -853,7 +858,9 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen>
       if (context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text(cubieUserMessage(e, remote: ref.read(connectionProvider).mode == ConnectionMode.remote)),
+            content: Text(cubieUserMessage(e,
+                remote: ref.read(connectionProvider).mode ==
+                    ConnectionMode.remote)),
             backgroundColor: ThunderColors.danger,
           ),
         );
@@ -871,7 +878,9 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen>
       if (context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text(cubieUserMessage(e, remote: ref.read(connectionProvider).mode == ConnectionMode.remote)),
+            content: Text(cubieUserMessage(e,
+                remote: ref.read(connectionProvider).mode ==
+                    ConnectionMode.remote)),
             backgroundColor: ThunderColors.danger,
           ),
         );
@@ -956,7 +965,9 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen>
         if (context.mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(
-              content: Text(cubieUserMessage(e, remote: ref.read(connectionProvider).mode == ConnectionMode.remote)),
+              content: Text(cubieUserMessage(e,
+                  remote: ref.read(connectionProvider).mode ==
+                      ConnectionMode.remote)),
               backgroundColor: ThunderColors.danger,
             ),
           );
@@ -978,7 +989,10 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen>
     } catch (e) {
       if (context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(cubieUserMessage(e, remote: ref.read(connectionProvider).mode == ConnectionMode.remote))),
+          SnackBar(
+              content: Text(cubieUserMessage(e,
+                  remote: ref.read(connectionProvider).mode ==
+                      ConnectionMode.remote))),
         );
       }
     }
@@ -986,59 +1000,76 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen>
   }
 
   void _showSettings(BuildContext context, WidgetRef ref) {
+    final user = GoogleAuth.currentUser;
     showModalBottomSheet<void>(
       context: context,
-      builder: (ctx) => SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.all(20),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Text('SETTINGS', style: labelCaps(context)),
-              const SizedBox(height: 16),
-              ListTile(
-                leading: const Icon(Icons.devices_other),
-                title: const Text('My devices'),
-                subtitle: const Text('Switch boxes or add another'),
-                onTap: () {
+      isScrollControlled: true,
+      useSafeArea: true,
+      builder: (ctx) {
+        return SettingsSheet(
+          accountEmail: user?.email,
+          onMyDevices: () {
+            Navigator.pop(ctx);
+            context.push('/devices');
+          },
+          onSubscription: () {
+            Navigator.pop(ctx);
+            context.push('/subscription');
+          },
+          onDeviceCode: () {
+            Navigator.pop(ctx);
+            context.push('/secret');
+          },
+          onSignOut: () async {
+            Navigator.pop(ctx);
+            await signOutAccount(ref);
+            if (context.mounted) context.go('/login');
+          },
+          onDeleteAccount: user == null
+              ? null
+              : () async {
                   Navigator.pop(ctx);
-                  context.push('/devices');
-                },
-              ),
-              ListTile(
-                leading: const Icon(Icons.payments_outlined),
-                title: const Text('Subscription'),
-                subtitle: const Text('Rent status and Razorpay pay'),
-                onTap: () {
-                  Navigator.pop(ctx);
-                  context.push('/subscription');
-                },
-              ),
-              ListTile(
-                leading: const Icon(Icons.wifi_protected_setup),
-                title: const Text('Device code'),
-                subtitle: const Text('Enter again after a restart if firing fails'),
-                onTap: () {
-                  Navigator.pop(ctx);
-                  context.push('/secret');
-                },
-              ),
-              if (GoogleAuth.currentUser != null)
-                ListTile(
-                  leading: const Icon(Icons.logout),
-                  title: const Text('Sign out'),
-                  subtitle: Text(GoogleAuth.currentUser?.email ?? ''),
-                  onTap: () async {
-                    Navigator.pop(ctx);
-                    await signOutAccount(ref);
+                  final ok = await showDialog<bool>(
+                    context: context,
+                    builder: (dialogContext) => AlertDialog(
+                      title: const Text('Delete account?'),
+                      content: const SingleChildScrollView(
+                        child: Text(
+                          'This removes your Google sign-in from Thunder and the device list saved to this account. The box itself is not erased. You will type the device code again on the next phone. This cannot be undone.',
+                        ),
+                      ),
+                      actions: [
+                        TextButton(
+                          onPressed: () => Navigator.pop(dialogContext, false),
+                          child: const Text('Cancel'),
+                        ),
+                        TextButton(
+                          onPressed: () => Navigator.pop(dialogContext, true),
+                          child: const Text('Delete account'),
+                        ),
+                      ],
+                    ),
+                  );
+                  if (ok != true || !context.mounted) return;
+                  try {
+                    await deleteAccount(ref);
                     if (context.mounted) context.go('/login');
-                  },
-                ),
-            ],
-          ),
-        ),
-      ),
+                  } catch (error) {
+                    if (!context.mounted) return;
+                    final raw = error.toString();
+                    final fromAuth = GoogleAuth.messageFor(error);
+                    final message = raw.contains('permission-denied')
+                        ? 'Could not delete the cloud profile. Deploy the updated Firestore rules, then try again.'
+                        : (fromAuth.isEmpty
+                            ? 'Could not delete the account.'
+                            : fromAuth);
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(content: Text(message)),
+                    );
+                  }
+                },
+        );
+      },
     );
   }
 }
@@ -1074,7 +1105,9 @@ class _CameraSweepCardState extends ConsumerState<CameraSweepCard> {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text(cubieUserMessage(e, remote: ref.read(connectionProvider).mode == ConnectionMode.remote)),
+            content: Text(cubieUserMessage(e,
+                remote: ref.read(connectionProvider).mode ==
+                    ConnectionMode.remote)),
             backgroundColor: ThunderColors.danger,
           ),
         );
@@ -1103,7 +1136,9 @@ class _CameraSweepCardState extends ConsumerState<CameraSweepCard> {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text(cubieUserMessage(e, remote: ref.read(connectionProvider).mode == ConnectionMode.remote)),
+            content: Text(cubieUserMessage(e,
+                remote: ref.read(connectionProvider).mode ==
+                    ConnectionMode.remote)),
             backgroundColor: ThunderColors.danger,
           ),
         );
@@ -1178,7 +1213,10 @@ class _CameraSweepCardState extends ConsumerState<CameraSweepCard> {
     final status = ref.watch(dashboardProvider);
     final sweepBanner = _sweepBanner(status);
     final enabled = status.cubieReachable && !_busy;
-    if (status.cubieReachable && !status.motionTrack && !_ensuredMotion && !_busy) {
+    if (status.cubieReachable &&
+        !status.motionTrack &&
+        !_ensuredMotion &&
+        !_busy) {
       _ensuredMotion = true;
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) _save();
@@ -1229,7 +1267,8 @@ class _CameraSweepCardState extends ConsumerState<CameraSweepCard> {
               const SizedBox(height: 8),
               Text(
                 sweepBanner,
-                style: const TextStyle(color: ThunderColors.danger, fontSize: 13),
+                style:
+                    const TextStyle(color: ThunderColors.danger, fontSize: 13),
               ),
             ],
             const SizedBox(height: 12),
@@ -1264,9 +1303,8 @@ class _CameraSweepCardState extends ConsumerState<CameraSweepCard> {
                 ButtonSegment(value: 30, label: Text('30s')),
               ],
               selected: {status.sweepDwellSec},
-              onSelectionChanged: enabled
-                  ? (s) => _save(dwellSec: s.first)
-                  : null,
+              onSelectionChanged:
+                  enabled ? (s) => _save(dwellSec: s.first) : null,
               style: SegmentedButton.styleFrom(
                 selectedBackgroundColor:
                     ThunderColors.ferrariRed.withValues(alpha: 0.12),
@@ -1296,7 +1334,8 @@ class _CameraSweepCardState extends ConsumerState<CameraSweepCard> {
               const SizedBox(height: 2),
               Text(
                 _sensitivityGapLabel(status.smallBirdsSensitivity),
-                style: const TextStyle(fontSize: 12, color: ThunderColors.textMuted),
+                style: const TextStyle(
+                    fontSize: 12, color: ThunderColors.textMuted),
               ),
               const SizedBox(height: 10),
               SegmentedButton<String>(
@@ -1711,7 +1750,8 @@ class _TimedFireCardState extends ConsumerState<TimedFireCard> {
               Text(
                 cubieUserMessage(_state!.lastError),
                 textAlign: TextAlign.center,
-                style: const TextStyle(color: ThunderColors.danger, fontSize: 13),
+                style:
+                    const TextStyle(color: ThunderColors.danger, fontSize: 13),
               ),
             ],
             if (_error != null) ...[
@@ -1719,7 +1759,8 @@ class _TimedFireCardState extends ConsumerState<TimedFireCard> {
               Text(
                 _error!,
                 textAlign: TextAlign.center,
-                style: const TextStyle(color: ThunderColors.danger, fontSize: 13),
+                style:
+                    const TextStyle(color: ThunderColors.danger, fontSize: 13),
               ),
             ],
           ],

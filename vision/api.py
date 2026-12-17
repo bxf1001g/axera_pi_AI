@@ -137,8 +137,9 @@ def create_api_blueprint(services: VisionServices) -> Blueprint:
         vision_id = body.get("vision_id", "")
         if vision_id and vision_id != services.vision_id:
             return jsonify({"ok": False, "error": "vision_id_mismatch"}), 401
-        if services.session_manager.validate_pairing_code(code):
-            return jsonify({"ok": True})
+        ticket = services.session_manager.validate_pairing_code(code)
+        if ticket:
+            return jsonify({"ok": True, "pair_ticket": ticket})
         return jsonify({"ok": False, "error": "invalid_code"}), 401
 
     @bp.post("/pair/complete")
@@ -146,10 +147,11 @@ def create_api_blueprint(services: VisionServices) -> Blueprint:
         body = request.get_json(silent=True) or {}
         vision_id = body.get("vision_id", "")
         operator = (body.get("operator_name") or "").strip() or "Operator"
+        ticket = str(body.get("pair_ticket") or "")
         if vision_id and vision_id != services.vision_id:
             return jsonify({"error": "vision_id_mismatch"}), 400
         try:
-            session = services.session_manager.create_session(operator)
+            session = services.session_manager.create_session(operator, ticket)
         except PermissionError:
             return jsonify({"error": "pairing_not_validated"}), 403
         services.event_log.add(f"Pairing complete — {operator}")

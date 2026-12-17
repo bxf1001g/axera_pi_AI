@@ -14,6 +14,7 @@ import '../models/vision_node.dart';
 import '../models/wifi_network.dart';
 import '../models/wifi_status.dart';
 import '../storage/session_store.dart';
+import 'cubie_endpoint.dart';
 import 'thunder_api.dart';
 
 class ThunderApiException implements Exception {
@@ -40,6 +41,7 @@ class HttpThunderApi implements ThunderApi {
 
   DateTime? _lastUnreachableLog;
   String? _lastUnreachableKey;
+  String? _pairTicket;
 
   static const _getTimeout = Duration(seconds: 12);
   static const _postTimeout = Duration(seconds: 25);
@@ -48,6 +50,11 @@ class HttpThunderApi implements ThunderApi {
   Future<bool>? _restoreInFlight;
 
   Uri _uri(String path, [Map<String, String>? query]) {
+    if (!allowsCubieBaseUrl(baseUrl)) {
+      throw ThunderApiException(
+        'The device address must be on the local network.',
+      );
+    }
     final base =
         baseUrl.endsWith('/') ? baseUrl.substring(0, baseUrl.length - 1) : baseUrl;
     return Uri.parse('$base$path').replace(queryParameters: query);
@@ -257,6 +264,8 @@ class HttpThunderApi implements ThunderApi {
       },
       auth: false,
     );
+    final ticket = res['pair_ticket'] as String?;
+    _pairTicket = ticket != null && ticket.isNotEmpty ? ticket : null;
     return res['ok'] == true;
   }
 
@@ -272,9 +281,12 @@ class HttpThunderApi implements ThunderApi {
         'vision_id': payload.id,
         'operator_name':
             operatorName.trim().isEmpty ? 'Operator' : operatorName.trim(),
+        if (_pairTicket != null && _pairTicket!.isNotEmpty)
+          'pair_ticket': _pairTicket,
       },
       auth: false,
     );
+    _pairTicket = null;
     final token = res['session_token'] as String?;
     if (token != null && token.isNotEmpty) {
       sessionToken = token;

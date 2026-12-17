@@ -57,7 +57,12 @@ void main() {
       const ProviderScope(child: MaterialApp(home: TermsScreen())),
     );
 
-    expect(find.text('Terms and conditions'), findsWidgets);
+    expect(find.text('Terms and conditions'), findsOneWidget);
+    expect(find.text('Thunder Xe1'), findsWidgets);
+    for (final point in termsPoints) {
+      expect(find.text(point.title), findsOneWidget);
+    }
+    expect(find.text(termsConsentHelp), findsOneWidget);
     for (final clause in termsClauses) {
       await tester.scrollUntilVisible(
         find.text(clause),
@@ -71,6 +76,8 @@ void main() {
     );
     expect(button.onPressed, isNull);
 
+    await tester.ensureVisible(find.byType(Checkbox));
+    await tester.pump();
     await tester.tap(find.byType(Checkbox));
     await tester.pump();
     final enabled = tester.widget<FilledButton>(
@@ -106,12 +113,17 @@ void main() {
       tester.view.devicePixelRatio = 1;
       await tester.pumpWidget(
         ProviderScope(
-          child: MediaQuery(
-            data: const MediaQueryData(textScaler: TextScaler.linear(2)),
-            child: MaterialApp(
-              theme: buildThunderTheme(),
-              home: const TermsScreen(),
-            ),
+          child: MaterialApp(
+            theme: buildThunderTheme(),
+            builder: (context, child) {
+              return MediaQuery(
+                data: MediaQuery.of(context).copyWith(
+                  textScaler: const TextScaler.linear(2),
+                ),
+                child: child ?? const SizedBox.shrink(),
+              );
+            },
+            home: const TermsScreen(),
           ),
         ),
       );
@@ -120,26 +132,25 @@ void main() {
 
     await pumpAt(const Size(390, 844));
     expect(tester.takeException(), isNull);
+    await tester.scrollUntilVisible(find.text(termsClauses.last), 400);
     await tester.scrollUntilVisible(
-      find.text(termsClauses.last),
-      120,
-      scrollable: find.byType(Scrollable).first,
-    );
-    await tester.scrollUntilVisible(
-      find.widgetWithText(FilledButton, 'ACCEPT'),
-      80,
-      scrollable: find.byType(Scrollable).last,
-    );
+        find.widgetWithText(FilledButton, 'ACCEPT'), 400);
     expect(tester.takeException(), isNull);
 
     await pumpAt(const Size(844, 390));
     expect(tester.takeException(), isNull);
+    expect(find.text('Farm use'), findsOneWidget);
+    expect(find.text('Weather'), findsOneWidget);
     await tester.scrollUntilVisible(
       find.widgetWithText(FilledButton, 'ACCEPT'),
-      80,
-      scrollable: find.byType(Scrollable).last,
+      200,
     );
+    await tester.pumpAndSettle();
     expect(find.text('I accept these terms'), findsOneWidget);
+    expect(
+      find.widgetWithText(FilledButton, 'ACCEPT').hitTestable(),
+      findsOneWidget,
+    );
     expect(tester.takeException(), isNull);
 
     addTearDown(tester.view.resetPhysicalSize);
@@ -179,7 +190,8 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('terms renders for portrait and landscape review', (tester) async {
+  testWidgets('terms renders for portrait and landscape review',
+      (tester) async {
     SecureCreds.useMemoryForTests();
     addTearDown(SecureCreds.resetForTests);
     SharedPreferences.setMockInitialValues({});
@@ -208,12 +220,23 @@ void main() {
       );
       await tester.pump();
       expect(tester.takeException(), isNull);
-      for (final clause in termsClauses) {
-        final rect = tester.getRect(find.text(clause));
-        expect(rect.top, greaterThanOrEqualTo(0), reason: clause);
-        expect(rect.bottom, lessThanOrEqualTo(size.height), reason: clause);
-        expect(rect.right, lessThanOrEqualTo(size.width), reason: clause);
+      for (final point in termsPoints) {
+        for (final label in [point.title, point.body]) {
+          final rect = tester.getRect(find.text(label));
+          expect(rect.top, greaterThanOrEqualTo(0), reason: label);
+          expect(rect.bottom, lessThanOrEqualTo(size.height), reason: label);
+          expect(rect.right, lessThanOrEqualTo(size.width), reason: label);
+        }
       }
+      final weather = tester.getRect(find.text(termsClauses.last));
+      final accept =
+          tester.getRect(find.widgetWithText(FilledButton, 'ACCEPT'));
+      expect(
+        accept.top - weather.bottom,
+        lessThan(220),
+        reason: 'consent sits far below the weather section',
+      );
+      expect(find.text(termsConsentHelp), findsOneWidget);
       final sample = tester.getRect(find.text(termsClauses[1]));
       final boundary =
           tester.renderObject(find.byKey(key)) as RenderRepaintBoundary;

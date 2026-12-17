@@ -47,7 +47,8 @@ void main() {
     SecureCreds.resetForTests();
   });
 
-  testWidgets('fresh install still opens terms, then login when nobody is signed in', (
+  testWidgets(
+      'fresh install still opens terms, then login when nobody is signed in', (
     tester,
   ) async {
     GoogleAuth.debugInstallProbe(ready: true);
@@ -187,7 +188,11 @@ Future<void> _acceptTerms(WidgetTester tester) async {
     findsOneWidget,
     reason: _visibleText(tester),
   );
+  await tester.ensureVisible(find.byType(Checkbox));
+  await tester.pump();
   await tester.tap(find.byType(Checkbox));
+  await tester.pump();
+  await tester.ensureVisible(find.text('ACCEPT'));
   await tester.pump();
   await tester.tap(find.text('ACCEPT'));
   await tester.pump();

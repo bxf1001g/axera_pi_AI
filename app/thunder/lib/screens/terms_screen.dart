@@ -11,7 +11,7 @@ const List<String> termsClauses = [
   'Sold for farm use with Thunder Xe1.',
   'One-year warranty.',
   'The system can reduce bird activity. It does not guarantee 100% bird clearance or crop protection.',
-  'On fog or heavy rain the camera may not see birds, so the gun can stop.',
+  'In fog or heavy rain, the camera may not see birds, so the gun can stop.',
   'You must accept these terms before you can continue into the app.',
 ];
 
@@ -32,12 +32,12 @@ class _TermsScreenState extends ConsumerState<TermsScreen> {
     await ref.read(setupProvider.notifier).acceptTerms();
     if (!mounted) return;
     final setup = ref.read(setupProvider);
-    if (GoogleAuth.ready && GoogleAuth.currentUser == null) {
+    if (GoogleAuth.ready && GoogleAuth.signedInUid == null) {
       context.go('/login');
       return;
     }
     if (GoogleAuth.ready &&
-        GoogleAuth.currentUser != null &&
+        GoogleAuth.signedInUid != null &&
         !setup.setupComplete) {
       await ref.read(setupProvider.notifier).loadAccountOverview();
       if (!mounted) return;
@@ -48,99 +48,130 @@ class _TermsScreenState extends ConsumerState<TermsScreen> {
   @override
   Widget build(BuildContext context) {
     final bottom = MediaQuery.viewPaddingOf(context).bottom;
-    final titleStyle = Theme.of(context).textTheme.headlineSmall?.copyWith(
-          fontWeight: FontWeight.w700,
+    final body = Theme.of(context).textTheme.bodyLarge?.copyWith(
+          height: 1.3,
           color: ThunderColors.ink,
-          height: 1.2,
         );
     return PopScope(
       canPop: false,
       child: Scaffold(
         appBar: AppBar(
-          title: const Text('Terms'),
+          toolbarHeight: 48,
+          title: const Text('Terms and conditions'),
           automaticallyImplyLeading: false,
         ),
         body: LayoutBuilder(
           builder: (context, constraints) {
-            final acceptMax = constraints.maxHeight * 0.46;
+            final compact = constraints.maxHeight < 520;
+            final scaled = MediaQuery.textScalerOf(context).scale(1) > 1.3;
+            final accept = _AcceptBar(
+              accepted: _accepted,
+              saving: _saving,
+              compact: compact,
+              bottom: bottom,
+              onChanged: (value) => setState(() => _accepted = value),
+              onAccept: _continue,
+            );
             return Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 Expanded(
                   child: ListView(
-                    padding: const EdgeInsets.fromLTRB(20, 20, 20, 12),
+                    padding: EdgeInsets.fromLTRB(20, compact ? 8 : 16, 20, 8),
                     children: [
-                      Semantics(
-                        header: true,
-                        child: Text('Terms and conditions', style: titleStyle),
-                      ),
-                      const SizedBox(height: 6),
                       Text(
                         'Thunder Xe1',
-                        style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                        style: Theme.of(context).textTheme.titleSmall?.copyWith(
                               color: ThunderColors.ferrariRed,
                               fontWeight: FontWeight.w600,
                             ),
                       ),
-                      const SizedBox(height: 18),
-                      Text(
-                        'Agreement',
-                        style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                              fontWeight: FontWeight.w700,
-                            ),
-                      ),
-                      const SizedBox(height: 8),
-                      for (var i = 0; i < termsClauses.length; i++) ...[
+                      SizedBox(height: compact ? 6 : 12),
+                      for (var i = 0; i < termsClauses.length; i++)
                         _TermsClause(
                           number: i + 1,
                           total: termsClauses.length,
                           text: termsClauses[i],
+                          style: body,
+                          compact: compact,
                         ),
-                        const SizedBox(height: 10),
-                      ],
                     ],
                   ),
                 ),
-                ConstrainedBox(
-                  constraints: BoxConstraints(maxHeight: acceptMax),
-                  child: Material(
-                    color: Colors.white,
-                    elevation: 8,
-                    child: SingleChildScrollView(
-                      padding: EdgeInsets.fromLTRB(8, 8, 12, 12 + bottom),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          Text(
-                            'Consent',
-                            style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                                  fontWeight: FontWeight.w700,
-                                ),
-                          ),
-                          CheckboxListTile(
-                            contentPadding:
-                                const EdgeInsets.symmetric(horizontal: 4),
-                            value: _accepted,
-                            onChanged: _saving
-                                ? null
-                                : (value) =>
-                                    setState(() => _accepted = value ?? false),
-                            title: const Text('I accept these terms'),
-                            controlAffinity: ListTileControlAffinity.leading,
-                          ),
-                          FilledButton(
-                            onPressed: _accepted && !_saving ? _continue : null,
-                            child: Text(_saving ? 'SAVING…' : 'ACCEPT'),
-                          ),
-                        ],
-                      ),
+                if (scaled)
+                  ConstrainedBox(
+                    constraints: BoxConstraints(
+                      maxHeight: constraints.maxHeight * 0.36,
                     ),
-                  ),
-                ),
+                    child: SingleChildScrollView(child: accept),
+                  )
+                else
+                  accept,
               ],
             );
           },
         ),
+      ),
+    );
+  }
+}
+
+class _AcceptBar extends StatelessWidget {
+  const _AcceptBar({
+    required this.accepted,
+    required this.saving,
+    required this.compact,
+    required this.bottom,
+    required this.onChanged,
+    required this.onAccept,
+  });
+
+  final bool accepted;
+  final bool saving;
+  final bool compact;
+  final double bottom;
+  final ValueChanged<bool> onChanged;
+  final VoidCallback onAccept;
+
+  @override
+  Widget build(BuildContext context) {
+    final box = CheckboxListTile(
+      dense: true,
+      visualDensity: VisualDensity.compact,
+      contentPadding: const EdgeInsets.symmetric(horizontal: 4),
+      value: accepted,
+      onChanged: saving ? null : (value) => onChanged(value ?? false),
+      title: const Text('I accept these terms'),
+      controlAffinity: ListTileControlAffinity.leading,
+    );
+    final button = FilledButton(
+      style: FilledButton.styleFrom(
+        minimumSize: const Size(120, 44),
+        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      ),
+      onPressed: accepted && !saving ? onAccept : null,
+      child: Text(saving ? 'SAVING…' : 'ACCEPT'),
+    );
+    return Material(
+      color: Colors.white,
+      child: Padding(
+        padding: EdgeInsets.fromLTRB(8, compact ? 2 : 6, 12, 8 + bottom),
+        child: compact
+            ? Row(
+                children: [
+                  Expanded(child: box),
+                  const SizedBox(width: 8),
+                  button,
+                ],
+              )
+            : Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  box,
+                  const SizedBox(height: 4),
+                  button,
+                ],
+              ),
       ),
     );
   }
@@ -151,11 +182,15 @@ class _TermsClause extends StatelessWidget {
     required this.number,
     required this.total,
     required this.text,
+    required this.style,
+    required this.compact,
   });
 
   final int number;
   final int total;
   final String text;
+  final TextStyle? style;
+  final bool compact;
 
   @override
   Widget build(BuildContext context) {
@@ -163,43 +198,23 @@ class _TermsClause extends StatelessWidget {
       container: true,
       excludeSemantics: true,
       label: 'Point $number of $total. $text',
-      child: Card(
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(14, 14, 16, 14),
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              ExcludeSemantics(
-                child: Container(
-                  width: 32,
-                  height: 32,
-                  alignment: Alignment.center,
-                  decoration: const BoxDecoration(
-                    color: ThunderColors.burgundy,
-                    shape: BoxShape.circle,
-                  ),
-                  child: Text(
-                    '$number',
-                    style: const TextStyle(
-                      color: Colors.white,
-                      fontWeight: FontWeight.w700,
-                      fontSize: 14,
-                    ),
-                  ),
+      child: Padding(
+        padding: EdgeInsets.only(bottom: compact ? 6 : 10),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            SizedBox(
+              width: 22,
+              child: Text(
+                '$number',
+                style: style?.copyWith(
+                  color: ThunderColors.ferrariRed,
+                  fontWeight: FontWeight.w700,
                 ),
               ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Text(
-                  text,
-                  style: Theme.of(context).textTheme.bodyLarge?.copyWith(
-                        height: 1.4,
-                        color: ThunderColors.ink,
-                      ),
-                ),
-              ),
-            ],
-          ),
+            ),
+            Expanded(child: Text(text, style: style)),
+          ],
         ),
       ),
     );

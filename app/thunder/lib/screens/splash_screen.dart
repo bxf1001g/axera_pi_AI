@@ -35,12 +35,12 @@ class _SplashScreenState extends ConsumerState<SplashScreen>
         context.go('/terms');
         return;
       }
-      if (GoogleAuth.ready && GoogleAuth.currentUser == null) {
+      if (GoogleAuth.ready && GoogleAuth.signedInUid == null) {
         context.go('/login');
         return;
       }
       if (GoogleAuth.ready &&
-          GoogleAuth.currentUser != null &&
+          GoogleAuth.signedInUid != null &&
           !ref.read(setupProvider).setupComplete) {
         await ref.read(setupProvider.notifier).loadAccountOverview();
         if (!mounted) return;

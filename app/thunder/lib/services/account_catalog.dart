@@ -27,19 +27,19 @@ abstract class AccountCatalog {
 
 class FirestoreAccountCatalog implements AccountCatalog {
   @override
-  String? get signedInUid => GoogleAuth.currentUser?.uid;
+  String? get signedInUid => GoogleAuth.signedInUid;
 
   @override
   Future<List<OwnedDevice>> loadOwned(String uid) async {
-    final user = GoogleAuth.currentUser;
-    if (user == null || user.uid != uid) {
+    final signedIn = GoogleAuth.signedInUid;
+    if (signedIn == null || signedIn != uid) {
       throw const AccountCatalogException(
         'This sign-in does not match the account being loaded.',
       );
     }
     final devices = await FleetDirectory.loadDevices();
-    final after = GoogleAuth.currentUser;
-    if (after == null || after.uid != uid) {
+    final after = GoogleAuth.signedInUid;
+    if (after == null || after != uid) {
       throw const AccountCatalogException('The signed-in account changed.');
     }
     return [

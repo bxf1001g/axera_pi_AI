@@ -4,6 +4,7 @@ import 'package:go_router/go_router.dart';
 
 import '../providers/setup_provider.dart';
 import '../services/account_catalog.dart';
+import '../services/account_session.dart';
 import '../theme/thunder_theme.dart';
 
 /// Read-only list of boxes saved on the signed-in account.
@@ -59,6 +60,11 @@ class _AccountOverviewScreenState extends ConsumerState<AccountOverviewScreen> {
             selectedId: setup.selectedAccountDeviceId,
             onSelect: (id) =>
                 ref.read(setupProvider.notifier).selectAccountDevice(id),
+            onSignOut: () async {
+              await signOutAccount(ref);
+              if (!context.mounted) return;
+              context.go('/login');
+            },
             bottom: bottom,
           ),
       },
@@ -177,12 +183,14 @@ class _AccountDevices extends StatelessWidget {
     required this.devices,
     required this.selectedId,
     required this.onSelect,
+    required this.onSignOut,
     required this.bottom,
   });
 
   final List<OwnedDevice> devices;
   final String? selectedId;
   final ValueChanged<String> onSelect;
+  final VoidCallback onSignOut;
   final double bottom;
 
   @override
@@ -192,77 +200,90 @@ class _AccountDevices extends StatelessWidget {
       if (device.deviceId == selectedId) selected = device;
     }
     selected ??= devices.first;
+    final others = [
+      for (final device in devices)
+        if (device.deviceId != selected.deviceId) device,
+    ];
+    final title = selected.operatorName.isEmpty
+        ? 'Your Thunder box'
+        : selected.operatorName;
     return ListView(
-      padding: EdgeInsets.fromLTRB(20, 20, 20, 20 + bottom),
+      padding: EdgeInsets.fromLTRB(20, 16, 20, 16 + bottom),
       children: [
         Text(
-          'Account overview',
+          title,
+          key: const Key('account-dashboard-title'),
           style: Theme.of(context).textTheme.headlineSmall?.copyWith(
                 fontWeight: FontWeight.w700,
                 color: ThunderColors.ink,
               ),
         ),
-        const SizedBox(height: 8),
+        const SizedBox(height: 4),
+        Text(
+          selected.deviceId,
+          style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                color: ThunderColors.ferrariRed,
+                fontWeight: FontWeight.w600,
+              ),
+        ),
+        const SizedBox(height: 6),
         Text(
           devices.length == 1
-              ? '1 box is saved on this sign-in.'
-              : '${devices.length} boxes are saved on this sign-in.',
-          style: Theme.of(context).textTheme.bodyLarge?.copyWith(height: 1.35),
+              ? '1 box saved on this Google account.'
+              : '${devices.length} boxes saved on this Google account.',
+          style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                color: ThunderColors.textMuted,
+              ),
         ),
-        const SizedBox(height: 12),
+        const SizedBox(height: 14),
         const Card(
           color: Color(0xFFFFF6F4),
           child: Padding(
             padding: EdgeInsets.all(16),
-            child: Text(
-              'Read only. This phone does not have the device code, so controls stay off.',
-              style: TextStyle(height: 1.35, color: ThunderColors.ink),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Read only',
+                  style: TextStyle(
+                    fontWeight: FontWeight.w700,
+                    color: ThunderColors.ink,
+                  ),
+                ),
+                SizedBox(height: 6),
+                Text(
+                  'Controls are off on this phone. This phone does not have the device code.',
+                  style: TextStyle(height: 1.35, color: ThunderColors.ink),
+                ),
+              ],
             ),
           ),
         ),
-        const SizedBox(height: 16),
-        Text('Boxes', style: Theme.of(context).textTheme.titleMedium),
-        const SizedBox(height: 8),
-        for (final device in devices)
-          Padding(
-            padding: const EdgeInsets.only(bottom: 8),
-            child: RadioListTile<String>(
-              value: device.deviceId,
-              groupValue: selected.deviceId,
-              onChanged: (value) {
-                if (value == null) return;
-                onSelect(value);
-              },
+        if (others.isNotEmpty) ...[
+          const SizedBox(height: 18),
+          Text(
+            'Other boxes on this account',
+            style: Theme.of(context).textTheme.titleSmall,
+          ),
+          const SizedBox(height: 4),
+          for (final device in others)
+            ListTile(
+              contentPadding: EdgeInsets.zero,
               title: Text(device.deviceId),
               subtitle: Text(
                 device.operatorName.isEmpty
                     ? 'No operator name saved'
                     : device.operatorName,
               ),
-              contentPadding: const EdgeInsets.symmetric(horizontal: 8),
+              onTap: () => onSelect(device.deviceId),
             ),
-          ),
+        ],
         const SizedBox(height: 8),
-        Text('Selected box', style: Theme.of(context).textTheme.titleMedium),
-        const SizedBox(height: 8),
-        Card(
-          child: Padding(
-            padding: const EdgeInsets.all(16),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  selected.deviceId,
-                  style: Theme.of(context).textTheme.titleLarge,
-                ),
-                const SizedBox(height: 6),
-                Text(
-                  selected.operatorName.isEmpty
-                      ? 'No operator name saved'
-                      : 'Operator: ${selected.operatorName}',
-                ),
-              ],
-            ),
+        Align(
+          alignment: Alignment.centerLeft,
+          child: TextButton(
+            onPressed: onSignOut,
+            child: const Text('Sign out'),
           ),
         ),
       ],

@@ -169,20 +169,28 @@ void main() {
     await tester.pump();
     await tester.pump();
 
-    expect(find.text('2 boxes are saved on this sign-in.'), findsOneWidget);
+    expect(find.text('2 boxes saved on this Google account.'), findsOneWidget);
+    expect(find.text('Read only'), findsOneWidget);
     expect(
       find.text(
-        'Read only. This phone does not have the device code, so controls stay off.',
+        'Controls are off on this phone. This phone does not have the device code.',
       ),
       findsOneWidget,
     );
+    expect(find.byType(RadioListTile<String>), findsNothing);
     expect(find.text('ARM'), findsNothing);
     expect(find.text('FIRE'), findsNothing);
+    expect(
+      tester.widget<Text>(find.byKey(const Key('account-dashboard-title'))).data,
+      'North field',
+    );
 
     await tester.tap(find.text('VN-BBBB2222'));
     await tester.pump();
-    expect(find.text('Operator: South field'), findsOneWidget);
-    expect(find.text('Operator: North field'), findsNothing);
+    expect(
+      tester.widget<Text>(find.byKey(const Key('account-dashboard-title'))).data,
+      'South field',
+    );
   });
 }
 

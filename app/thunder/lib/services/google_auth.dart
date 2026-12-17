@@ -3,6 +3,14 @@ import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/foundation.dart';
 import 'package:google_sign_in/google_sign_in.dart';
 
+/// Signed-in identity for tests. Production leaves this unset.
+class AuthProbe {
+  const AuthProbe({required this.ready, this.uid});
+
+  final bool ready;
+  final String? uid;
+}
+
 /// Google sign-in for the phone app. Desktop tests never call [prepare].
 class GoogleAuth {
   GoogleAuth._();
@@ -13,8 +21,29 @@ class GoogleAuth {
       '752081762762-m5cn0hf2umr8q9vomim2ut6f77mmkma8.apps.googleusercontent.com';
 
   static bool _googleReady = false;
+  static AuthProbe? _probe;
+
+  /// When set, [signInWithGoogle] runs this instead of Google.
+  @visibleForTesting
+  static Future<void> Function()? debugSignIn;
+
+  /// Firebase Auth is live only when no test probe is installed.
+  static bool get usesLiveFirebase => _probe == null && ready;
+
+  @visibleForTesting
+  static void debugInstallProbe({required bool ready, String? uid}) {
+    _probe = AuthProbe(ready: ready, uid: uid);
+  }
+
+  @visibleForTesting
+  static void debugClearProbe() {
+    _probe = null;
+    debugSignIn = null;
+  }
 
   static bool get ready {
+    final probe = _probe;
+    if (probe != null) return probe.ready;
     try {
       return Firebase.apps.isNotEmpty;
     } catch (_) {
@@ -22,7 +51,20 @@ class GoogleAuth {
     }
   }
 
+  /// Verified account id. A test probe supplies this without a Firebase user.
+  static String? get signedInUid {
+    final probe = _probe;
+    if (probe != null) {
+      if (!probe.ready) return null;
+      final uid = probe.uid;
+      if (uid == null || uid.isEmpty) return null;
+      return uid;
+    }
+    return currentUser?.uid;
+  }
+
   static User? get currentUser {
+    if (_probe != null) return null;
     if (!ready) return null;
     return FirebaseAuth.instance.currentUser;
   }
@@ -36,7 +78,12 @@ class GoogleAuth {
     _googleReady = true;
   }
 
-  static Future<User> signInWithGoogle() async {
+  static Future<void> signInWithGoogle() async {
+    final hook = debugSignIn;
+    if (hook != null) {
+      await hook();
+      return;
+    }
     final account = await GoogleSignIn.instance.authenticate();
     final idToken = account.authentication.idToken;
     if (idToken == null || idToken.isEmpty) {
@@ -55,7 +102,6 @@ class GoogleAuth {
         message: 'Google sign-in did not return an account.',
       );
     }
-    return user;
   }
 
   static Future<User> reauthenticate() async {
@@ -88,6 +134,10 @@ class GoogleAuth {
   }
 
   static Future<void> signOut() async {
+    if (_probe != null) {
+      _probe = AuthProbe(ready: _probe!.ready, uid: null);
+      return;
+    }
     if (!kIsWeb && _googleReady) {
       await GoogleSignIn.instance.signOut();
     }

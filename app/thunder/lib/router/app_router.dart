@@ -27,7 +27,7 @@ import '../services/google_auth.dart';
 
 class _AuthRefresh extends ChangeNotifier {
   _AuthRefresh() {
-    if (!GoogleAuth.ready) return;
+    if (!GoogleAuth.usesLiveFirebase) return;
     _sub = FirebaseAuth.instance.authStateChanges().listen((_) {
       notifyListeners();
     });
@@ -51,17 +51,19 @@ final appRouterProvider = Provider<GoRouter>((ref) {
     redirect: (context, state) {
       final setup = ref.read(setupProvider);
       final loc = state.matchedLocation;
-      if (setup.ready && !setup.termsAccepted) {
+      if (!setup.termsAccepted && (setup.ready || loc == '/terms')) {
         if (loc == '/' || loc == '/terms') return null;
-        return '/terms';
+        if (setup.ready) return '/terms';
       }
       if (setup.ready && setup.termsAccepted && loc == '/terms') {
-        if (GoogleAuth.ready && GoogleAuth.currentUser == null) return '/login';
+        if (GoogleAuth.ready && GoogleAuth.signedInUid == null) return '/login';
         return homeForSetup(setup);
       }
       if (GoogleAuth.ready) {
-        final signedIn = GoogleAuth.currentUser != null;
-        if (!signedIn && loc != '/' && loc != '/login') return '/login';
+        final signedIn = GoogleAuth.signedInUid != null;
+        if (!signedIn && loc != '/' && loc != '/login' && loc != '/terms') {
+          return '/login';
+        }
         if (signedIn && loc == '/login') {
           if (!setup.setupComplete &&
               setup.accountLookup == AccountLookup.idle) {

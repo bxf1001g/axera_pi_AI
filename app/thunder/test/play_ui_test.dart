@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:axonyx_thunder/screens/add_guns_screen.dart';
@@ -185,6 +186,7 @@ void main() {
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
+    await tester.runAsync(loadReviewFont);
 
     const dir =
         r'C:\Users\Axonyx\AppData\Local\Cursor\AgentStores\cursor_agent_stores\bc-236ef71f-3ba2-4a8a-b55a-cad79d0c2d4c\files\media';
@@ -195,7 +197,8 @@ void main() {
       await tester.pumpWidget(
         ProviderScope(
           child: MaterialApp(
-            theme: buildThunderTheme(),
+            debugShowCheckedModeBanner: false,
+            theme: reviewTheme(),
             home: RepaintBoundary(
               key: key,
               child: const TermsScreen(),
@@ -205,19 +208,104 @@ void main() {
       );
       await tester.pump();
       expect(tester.takeException(), isNull);
+      for (final clause in termsClauses) {
+        final rect = tester.getRect(find.text(clause));
+        expect(rect.top, greaterThanOrEqualTo(0), reason: clause);
+        expect(rect.bottom, lessThanOrEqualTo(size.height), reason: clause);
+        expect(rect.right, lessThanOrEqualTo(size.width), reason: clause);
+      }
+      final sample = tester.getRect(find.text(termsClauses[1]));
       final boundary =
           tester.renderObject(find.byKey(key)) as RenderRepaintBoundary;
       await tester.runAsync(() async {
         final image = await boundary.toImage(pixelRatio: 1);
-        final bytes = await image.toByteData(format: ui.ImageByteFormat.png);
-        expect(bytes, isNotNull);
+        final raw = await image.toByteData(format: ui.ImageByteFormat.rawRgba);
+        final png = await image.toByteData(format: ui.ImageByteFormat.png);
+        expect(raw, isNotNull);
+        expect(png, isNotNull);
+        final longest = _longestBlackRun(
+          raw!.buffer.asUint8List(),
+          image.width,
+          image.height,
+          sample,
+        );
+        expect(longest, greaterThan(0));
+        expect(
+          longest,
+          lessThan(10),
+          reason: 'text still looks like the Ahem block font (run $longest)',
+        );
         final file = File('$dir${Platform.pathSeparator}$name');
         await file.parent.create(recursive: true);
-        await file.writeAsBytes(bytes!.buffer.asUint8List(), flush: true);
+        await file.writeAsBytes(png!.buffer.asUint8List(), flush: true);
       });
     }
 
     await shoot(const Size(390, 844), 'terms-portrait.png');
     await shoot(const Size(844, 390), 'terms-landscape.png');
   });
+}
+
+const reviewFamily = 'ReviewSans';
+
+Future<void> loadReviewFont() async {
+  await ui.loadFontFromList(
+    File(r'C:\Windows\Fonts\segoeui.ttf').readAsBytesSync(),
+    fontFamily: reviewFamily,
+  );
+  await ui.loadFontFromList(
+    File(r'C:\Windows\Fonts\segoeuib.ttf').readAsBytesSync(),
+    fontFamily: reviewFamily,
+  );
+}
+
+ThemeData reviewTheme() {
+  final base = buildThunderTheme();
+  const fallback = <String>[reviewFamily];
+  TextStyle withFamily(TextStyle? style) {
+    return (style ?? const TextStyle()).copyWith(
+      fontFamily: reviewFamily,
+      fontFamilyFallback: fallback,
+    );
+  }
+
+  return base.copyWith(
+    textTheme: base.textTheme.apply(
+      fontFamily: reviewFamily,
+      fontFamilyFallback: fallback,
+    ),
+    primaryTextTheme: base.primaryTextTheme.apply(
+      fontFamily: reviewFamily,
+      fontFamilyFallback: fallback,
+    ),
+    appBarTheme: base.appBarTheme.copyWith(
+      titleTextStyle: withFamily(base.appBarTheme.titleTextStyle).copyWith(
+        color: Colors.white,
+        fontSize: 20,
+        fontWeight: FontWeight.w600,
+      ),
+    ),
+  );
+}
+
+int _longestBlackRun(Uint8List rgba, int width, int height, Rect rect) {
+  final left = rect.left.floor().clamp(0, width - 1);
+  final right = rect.right.ceil().clamp(0, width);
+  final top = rect.top.floor().clamp(0, height - 1);
+  final bottom = rect.bottom.ceil().clamp(0, height);
+  var longest = 0;
+  for (var y = top; y < bottom; y++) {
+    var run = 0;
+    for (var x = left; x < right; x++) {
+      final i = (y * width + x) * 4;
+      final black = rgba[i] < 40 && rgba[i + 1] < 40 && rgba[i + 2] < 40;
+      if (black) {
+        run++;
+        if (run > longest) longest = run;
+      } else {
+        run = 0;
+      }
+    }
+  }
+  return longest;
 }

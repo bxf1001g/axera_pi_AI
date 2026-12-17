@@ -1,6 +1,6 @@
 # Thunder Play upload signing
 
-Package `com.axonyx.thunder`. Version in `pubspec.yaml` is `1.0.3+7` (versionName 1.0.3, versionCode 7). Minimum SDK is 24.
+Package `com.axonyx.thunder`. Version in `pubspec.yaml` is `1.0.3+8` (versionName 1.0.3, versionCode 8). Minimum SDK is 24.
 
 ## Upload keystore
 

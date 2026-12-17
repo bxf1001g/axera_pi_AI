@@ -986,17 +986,24 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen>
   }
 
   void _showSettings(BuildContext context, WidgetRef ref) {
+    final bottom = MediaQuery.viewPaddingOf(context).bottom;
     showModalBottomSheet<void>(
       context: context,
-      builder: (ctx) => SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.all(20),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
+      isScrollControlled: true,
+      builder: (ctx) {
+        final inset = MediaQuery.viewPaddingOf(ctx).bottom > bottom
+            ? MediaQuery.viewPaddingOf(ctx).bottom
+            : bottom;
+        final sheetHeight = (MediaQuery.sizeOf(ctx).height - inset) * 0.92;
+        return Padding(
+          padding: EdgeInsets.only(bottom: inset),
+          child: SizedBox(
+            height: sheetHeight,
+            child: ListView(
+              padding: const EdgeInsets.fromLTRB(12, 16, 12, 12),
+              children: [
               Text('SETTINGS', style: labelCaps(context)),
-              const SizedBox(height: 16),
+              const SizedBox(height: 8),
               ListTile(
                 leading: const Icon(Icons.devices_other),
                 title: const Text('My devices'),
@@ -1024,17 +1031,19 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen>
                   context.push('/secret');
                 },
               ),
-              if (GoogleAuth.currentUser != null) ...[
-                ListTile(
-                  leading: const Icon(Icons.logout),
-                  title: const Text('Sign out'),
-                  subtitle: Text(GoogleAuth.currentUser?.email ?? ''),
-                  onTap: () async {
-                    Navigator.pop(ctx);
-                    await signOutAccount(ref);
-                    if (context.mounted) context.go('/login');
-                  },
+              ListTile(
+                leading: const Icon(Icons.logout),
+                title: const Text('Sign out'),
+                subtitle: Text(
+                  GoogleAuth.currentUser?.email ?? 'Leave this Google sign-in',
                 ),
+                onTap: () async {
+                  Navigator.pop(ctx);
+                  await signOutAccount(ref);
+                  if (context.mounted) context.go('/login');
+                },
+              ),
+              if (GoogleAuth.currentUser != null)
                 ListTile(
                   leading: const Icon(Icons.delete_forever_outlined),
                   title: const Text('Delete account'),
@@ -1080,10 +1089,10 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen>
                   },
                 ),
               ],
-            ],
+            ),
           ),
-        ),
-      ),
+        );
+      },
     );
   }
 }

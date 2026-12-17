@@ -32,6 +32,7 @@ class SetupState {
     this.loading = false,
     this.addingDevice = false,
     this.roster = const [],
+    this.termsAccepted = false,
     this.error,
   });
 
@@ -47,6 +48,7 @@ class SetupState {
   final bool loading;
   final bool addingDevice;
   final List<PairedDevice> roster;
+  final bool termsAccepted;
   final String? error;
 
   ActuatorGun? get currentGun {
@@ -76,6 +78,7 @@ class SetupState {
     bool? loading,
     bool? addingDevice,
     List<PairedDevice>? roster,
+    bool? termsAccepted,
     String? error,
     bool clearError = false,
   }) {
@@ -92,6 +95,7 @@ class SetupState {
       loading: loading ?? this.loading,
       addingDevice: addingDevice ?? this.addingDevice,
       roster: roster ?? this.roster,
+      termsAccepted: termsAccepted ?? this.termsAccepted,
       error: clearError ? null : (error ?? this.error),
     );
   }
@@ -255,6 +259,7 @@ class SetupNotifier extends StateNotifier<SetupState> {
       guns = list.map((e) => _gunFromMap(e as Map<String, dynamic>)).toList();
     }
     final secret = await SessionStore.readPairingSecret();
+    final termsAccepted = prefs.getBool(SessionStore.termsAccepted) ?? false;
     final alreadyPaired = complete || vision != null;
     var roster = await DeviceRoster.load();
     if (roster.isEmpty && vision != null && secret.isNotEmpty) {
@@ -276,6 +281,7 @@ class SetupNotifier extends StateNotifier<SetupState> {
       guns: guns,
       secret: secret,
       roster: roster,
+      termsAccepted: termsAccepted,
     );
     if (alreadyPaired) {
       await syncGunsFromCubie();
@@ -927,6 +933,13 @@ class SetupNotifier extends StateNotifier<SetupState> {
     }
   }
 
+  Future<void> acceptTerms() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(SessionStore.termsAccepted, true);
+    if (!mounted) return;
+    state = state.copyWith(termsAccepted: true);
+  }
+
   Future<void> completeSetup() async {
     state = state.copyWith(setupComplete: true);
     await _persist();
@@ -953,6 +966,7 @@ class SetupNotifier extends StateNotifier<SetupState> {
     await prefs.remove(_keyVision);
     await prefs.remove(_keyGuns);
     await prefs.remove(_keySecret);
+    await prefs.remove(SessionStore.termsAccepted);
     await prefs.remove(DeviceRoster.key);
     if (!mounted) return;
     state = const SetupState(ready: true);

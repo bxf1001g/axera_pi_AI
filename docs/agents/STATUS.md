@@ -30,6 +30,7 @@ Format: `YYYY-MM-DD · [Agent] · message`
 
 | Date | Agent | Update |
 |------|-------|--------|
+| 2026-12-17 | Mobile | **Thunder 1.0.3+7 terms page.** The accept screen lists the farm-use, one-year warranty, no-guarantee, and fog clauses, and blocks the app until the user accepts. Not uploaded. |
 | 2026-12-17 | Mobile | **Thunder 1.0.3+6 UI before the next Play upload.** Add-gun keeps the Gun ID field on screen in landscape, dashboard and gun settings clear the system navigation bar, settings includes Sign out, and first launch asks the user to accept the one confirmed terms sentence. Not uploaded. |
 | 2026-12-17 | Mobile | **Thunder 1.0.3+5 for Play automatic protection.** minSdk is 24 in the manifest and Gradle. versionName stays 1.0.3, versionCode is 5. Release AAB rebuilt with the upload keystore and not uploaded. |
 | 2026-12-17 | Mobile | **Play blockers in code, not uploaded.** Thunder 1.0.3+4: upload keystore (gitignored), cleartext only for Cubie LAN, pairing code and session token in secure storage, Android backup off, pairing code no longer written to Firestore, billing phone routes need a Firebase token plus device ownership, in-app account deletion, pair ticket is single-use. Cubie image not cut. Deploy `app/thunder/firestore.rules` and `cloud/billing` before the store build is used. Hotspot password stays the shared fallback. Play privacy forms not filled. |

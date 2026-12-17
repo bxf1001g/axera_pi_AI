@@ -39,10 +39,40 @@ void main() {
     expect(field.bottom, lessThanOrEqualTo(360 - 180));
   });
 
-  testWidgets('terms screen shows only the confirmed clause', (tester) async {
+  testWidgets('terms page lists the farmer clauses and blocks until accept', (
+    tester,
+  ) async {
     SecureCreds.useMemoryForTests();
     addTearDown(SecureCreds.resetForTests);
     SharedPreferences.setMockInitialValues({});
+
+    await tester.pumpWidget(
+      const ProviderScope(child: MaterialApp(home: TermsScreen())),
+    );
+
+    expect(find.text('Terms and conditions'), findsWidgets);
+    for (final clause in termsClauses) {
+      await tester.scrollUntilVisible(
+        find.text(clause),
+        80,
+        scrollable: find.byType(Scrollable).first,
+      );
+      expect(find.text(clause), findsOneWidget);
+    }
+    final button = tester.widget<FilledButton>(
+      find.widgetWithText(FilledButton, 'ACCEPT'),
+    );
+    expect(button.onPressed, isNull);
+
+    await tester.tap(find.byType(Checkbox));
+    await tester.pump();
+    final enabled = tester.widget<FilledButton>(
+      find.widgetWithText(FilledButton, 'ACCEPT'),
+    );
+    expect(enabled.onPressed, isNotNull);
+  });
+
+  testWidgets('terms accept stays on screen in landscape', (tester) async {
     tester.view.physicalSize = const Size(800, 360);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.resetPhysicalSize);
@@ -52,13 +82,10 @@ void main() {
       const ProviderScope(child: MaterialApp(home: TermsScreen())),
     );
 
-    expect(find.text(confirmedTermsClause), findsOneWidget);
-    final button = tester.widget<FilledButton>(find.widgetWithText(FilledButton, 'CONTINUE'));
-    expect(button.onPressed, isNull);
-
-    await tester.tap(find.byType(Checkbox));
-    await tester.pump();
-    final enabled = tester.widget<FilledButton>(find.widgetWithText(FilledButton, 'CONTINUE'));
-    expect(enabled.onPressed, isNotNull);
+    expect(tester.takeException(), isNull);
+    expect(find.text('I accept these terms'), findsOneWidget);
+    final accept = tester.getRect(find.widgetWithText(FilledButton, 'ACCEPT'));
+    expect(accept.top, greaterThanOrEqualTo(0));
+    expect(accept.bottom, lessThanOrEqualTo(360));
   });
 }

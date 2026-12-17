@@ -12,7 +12,8 @@ class SessionStore {
   static const guns = 'guns';
   static const pairingSecret = 'pairing_secret';
   static const sessionToken = 'conn_session_token';
-  static const termsAccepted = 'terms_accepted_v1';
+  /// v1 was the single fog sentence. v2 is the farmer terms page.
+  static const termsAccepted = 'terms_accepted_v2';
 
   static Future<String> readPairingSecret() async {
     final prefs = await SharedPreferences.getInstance();

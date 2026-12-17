@@ -28,7 +28,7 @@ void main() {
     SecureCreds.useMemoryForTests();
     addTearDown(SecureCreds.resetForTests);
     SharedPreferences.setMockInitialValues({
-      'terms_accepted_v1': true,
+      'terms_accepted_v2': true,
       'setup_complete': true,
       'conn_use_mock': true,
       'operator_name': 'Test',
@@ -75,7 +75,7 @@ void main() {
     SecureCreds.useMemoryForTests();
     addTearDown(SecureCreds.resetForTests);
     SharedPreferences.setMockInitialValues({
-      'terms_accepted_v1': true,
+      'terms_accepted_v2': true,
       'setup_complete': true,
       'conn_use_mock': true,
       'operator_name': 'Test',

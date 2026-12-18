@@ -25,12 +25,15 @@ py -3 radxa/diag_tool/app.py
 
 | Field | Value |
 |-------|--------|
-| Host | `192.168.137.64` |
+| Host | **`192.168.137.64`** (prefer IPv4; Windows `.local` is unreliable) |
 | Pairing | `TXE1-7K2M` |
 | SSH | `radxa` / `radxa` (default Cubie login) |
 
 **Auto-start:** leave **Auto-start thunder_server on Cubie (SSH)** checked.  
-On **Connect**, if port 8080 is down the tool SSHs in and starts `thunder_server.py` for you.
+On **Connect**, if port 8080 is down the tool SSHs in, restores USB Ethernet IPv4 (without touching Quectel ECM), refreshes `~/radxa` ownership if needed, and starts `thunder_server.py`.
+
+**Find** probes USB Ethernet IP before mDNS, accepts only OpenSSH on :22, and falls back to a bounded LAN scan.
+
 
 **Boot without PC:** one-time on the Cubie:
 

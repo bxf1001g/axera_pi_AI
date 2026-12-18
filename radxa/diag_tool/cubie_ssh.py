@@ -1,6 +1,8 @@
 """SSH helpers — start thunder_server on Cubie when HTTP is down."""
 from __future__ import annotations
 
+import concurrent.futures
+import ipaddress
 import re
 import socket
 import subprocess
@@ -12,7 +14,14 @@ from pathlib import Path
 
 import paramiko
 
-from camera_config import CAMERA_CSI, CAMERA_USB, CUBIE_HOST_CANDIDATES, DEFAULT_CUBIE_HOST, build_thunder_args, default_device
+from camera_config import (
+    CAMERA_CSI,
+    CAMERA_USB,
+    CUBIE_HOST_CANDIDATES,
+    DEFAULT_CUBIE_HOST,
+    build_thunder_args,
+    default_device,
+)
 
 RADXA_DIR = Path(__file__).resolve().parents[1]
 
@@ -20,19 +29,31 @@ DEFAULT_USER = "radxa"
 DEFAULT_PASSWORD = "radxa"
 DEFAULT_PORT = 22
 HTTP_PORT = 8080
+USB_ETHERNET_IP = "192.168.137.64"
 CONNECT_LOG = Path.home() / ".axonyx_thunder_diag_connect.log"
 
 STOP_CMD = "pkill -f thunder_server.py || true"
+
+# Inline fallback if fix_usb_ethernet_ip.sh is missing on the board.
+# Prefer eth0/end0/end1/usb0 — never assign the bench IP to Quectel ECM enx*.
 FIX_USB_IP_CMD = (
     "bash ~/radxa/scripts/fix_usb_ethernet_ip.sh 2>/dev/null || "
     "bash -c '"
-    "for i in eth0 end1 end0 usb0; do "
+    "for i in eth0 end0 end1 usb0; do "
     "[ -d /sys/class/net/$i ] && [ \"$(cat /sys/class/net/$i/operstate 2>/dev/null)\" = up ] "
     "&& IF=$i && break; done; "
     "[ -n \"$IF\" ] || exit 1; "
-    f"echo {DEFAULT_PASSWORD} | sudo -S ip addr add 192.168.137.64/24 dev $IF 2>/dev/null || true; "
+    f"echo {DEFAULT_PASSWORD} | sudo -S ip addr add {USB_ETHERNET_IP}/24 dev $IF 2>/dev/null || true; "
     f"echo {DEFAULT_PASSWORD} | sudo -S ip link set $IF up; "
     "ip -4 addr show dev $IF'"
+)
+
+# Paths Field Bench / sync commonly overwrite; root-owned leftovers cause Errno 13.
+UPLOAD_CHOWN_PATHS = (
+    "~/radxa",
+    "~/vision",
+    "~/lora_protocol.py",
+    "~/models",
 )
 
 
@@ -73,6 +94,18 @@ def _safe_api_host(host: str) -> str:
     return h
 
 
+def _is_ipv4(host: str) -> bool:
+    try:
+        ipaddress.IPv4Address(host.strip())
+        return True
+    except ValueError:
+        return False
+
+
+def _is_mdns(host: str) -> bool:
+    return host.strip().lower().endswith(".local")
+
+
 def _http_url(host: str, port: int, path: str) -> str:
     host = _safe_api_host(host)
     if ":" in host and not host.startswith("["):
@@ -97,6 +130,24 @@ def probe_tcp(host: str, port: int, timeout: float = 3.0) -> bool:
             sock.connect(sockaddr)
             sock.close()
             return True
+        except OSError:
+            continue
+    return False
+
+
+def probe_openssh(host: str, port: int = DEFAULT_PORT, timeout: float = 2.0) -> bool:
+    """True only for OpenSSH — skips home-router Dropbear on :22."""
+    for info in _addrinfos(host, port):
+        sockaddr = info[4]
+        family = info[0]
+        try:
+            sock = socket.socket(family, socket.SOCK_STREAM)
+            sock.settimeout(timeout)
+            sock.connect(sockaddr)
+            banner = sock.recv(256)
+            sock.close()
+            if b"OpenSSH" in banner:
+                return True
         except OSError:
             continue
     return False
@@ -127,6 +178,9 @@ def probe_http(host: str, port: int = HTTP_PORT, timeout: float = 3.0) -> bool:
 
 
 def probe_ssh(host: str, port: int = DEFAULT_PORT, timeout: float = 3.0) -> bool:
+    # Prefer OpenSSH banner so Find/Connect do not latch onto a router.
+    if probe_openssh(host, port, timeout=timeout):
+        return True
     return probe_tcp(host, port, timeout=timeout)
 
 
@@ -147,34 +201,122 @@ def discover_link_local_host(hostname: str = "radxa-cubie-a7s.local") -> bool:
         return False
 
 
+def scan_lan_cubie(*, per_host_timeout: float = 0.25, max_workers: int = 64) -> str | None:
+    """Probe USB Ethernet /24 (and a few farm-LAN hints) for OpenSSH.
+
+    Full arbitrary /24 sweeps are avoided — they can latch onto unrelated Linux
+    boxes. USB ICS subnet is the reliable Field Bench path on Windows.
+    """
+    candidates: list[str] = []
+    seen: set[str] = set()
+
+    def add(ip: str) -> None:
+        if ip not in seen and not ip.endswith(".0") and not ip.endswith(".255"):
+            seen.add(ip)
+            candidates.append(ip)
+
+    add(USB_ETHERNET_IP)
+    ics = ipaddress.ip_network("192.168.137.0/24")
+    for host in ics.hosts():
+        add(str(host))
+
+    # Common farm / bench addresses from STATUS (not a full /24).
+    for tip in (
+        "192.168.1.43",
+        "192.168.1.105",
+        "192.168.4.1",
+        "10.55.227.5",
+    ):
+        add(tip)
+
+    log_connect(f"lan scan candidates={len(candidates)}")
+
+    def check(ip: str) -> str | None:
+        if probe_openssh(ip, timeout=per_host_timeout):
+            return ip
+        return None
+
+    found: list[str] = []
+    with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as pool:
+        for result in pool.map(check, candidates):
+            if result:
+                found.append(result)
+
+    if USB_ETHERNET_IP in found:
+        return USB_ETHERNET_IP
+    return found[0] if found else None
+
+
 def resolve_cubie_host(host: str = "", *, timeout: float = 3.0) -> str:
-    """Return a hostname/IP safe for SSH + HTTP (never a fe80:: literal)."""
+    """Return a hostname/IP safe for SSH + HTTP.
+
+    Windows mDNS (.local) is unreliable — prefer USB Ethernet IPv4.
+    A typed IPv4 is tried first (as-is) so a LAN scan cannot steal the target.
+    """
     user = host.strip()
     candidates: list[str] = []
-    if user and not user.startswith("fe80:"):
-        candidates.append(user)
-    for c in ("192.168.137.64", DEFAULT_CUBIE_HOST, *CUBIE_HOST_CANDIDATES):
+
+    def push(c: str) -> None:
+        c = c.strip()
         if c and c not in candidates and not c.startswith("fe80:"):
             candidates.append(c)
 
-    if discover_link_local_host() and DEFAULT_CUBIE_HOST not in candidates:
-        candidates.append(DEFAULT_CUBIE_HOST)
+    # Typed IPv4 wins first (field boards on farm LAN).
+    if user and _is_ipv4(user):
+        push(user)
+
+    # Always prefer the USB Ethernet bench IP before mDNS.
+    push(USB_ETHERNET_IP)
+    push(DEFAULT_CUBIE_HOST)
+
+    for c in CUBIE_HOST_CANDIDATES:
+        if not _is_mdns(c):
+            push(c)
+
+    # Typed non-IP (hostname) after IPs, but before generic .local fallback.
+    if user and not _is_ipv4(user) and not _is_mdns(user):
+        push(user)
+
+    # mDNS last — short probe budget on Windows.
+    if user and _is_mdns(user):
+        push(user)
+    for c in CUBIE_HOST_CANDIDATES:
+        if _is_mdns(c):
+            push(c)
+    push("radxa-cubie-a7s.local")
+
+    if discover_link_local_host():
+        push(USB_ETHERNET_IP)
 
     log_connect(f"resolve candidates={candidates}")
     for c in candidates:
-        wait = min(timeout, 1.5) if c == "192.168.137.64" else timeout
-        ssh_ok = probe_ssh(c, timeout=wait)
+        wait = timeout
+        if _is_mdns(c):
+            wait = min(timeout, 1.0)
+        elif c == USB_ETHERNET_IP:
+            wait = min(timeout, 1.5)
+        ssh_ok = probe_openssh(c, timeout=wait) or probe_ssh(c, timeout=wait)
         http_ok = probe_http(c, timeout=wait) if not ssh_ok else False
         log_connect(f"probe {c}: ssh={ssh_ok} http={http_ok}")
         if ssh_ok or http_ok:
             resolved = _safe_api_host(c)
+            # If we only reached the board via .local, prefer IP when USB answers.
+            if _is_mdns(resolved) and probe_ssh(USB_ETHERNET_IP, timeout=1.0):
+                resolved = USB_ETHERNET_IP
             log_connect(f"resolved -> {resolved}")
             return resolved
+
+    scanned = scan_lan_cubie()
+    if scanned:
+        log_connect(f"lan scan resolved -> {scanned}")
+        return scanned
 
     tried = ", ".join(candidates)
     raise RuntimeError(
         f"No Cubie found on the network (tried: {tried}).\n\n"
-        "Use Host 192.168.137.64 after USB Ethernet is fixed on the Cubie.\n"
+        f"Windows mDNS is unreliable — set Host to {USB_ETHERNET_IP} "
+        "(USB Ethernet / ICS), or your farm Wi-Fi IPv4.\n"
+        "On Cubie: bash ~/radxa/scripts/fix_usb_ethernet_ip.sh\n"
         f"Connect log: {CONNECT_LOG}"
     )
 
@@ -187,15 +329,24 @@ def format_connect_error(exc: BaseException, host: str) -> str:
     if "timed out" in low or isinstance(exc, TimeoutError):
         return (
             f"Timed out reaching {host}.\n\n"
-            "From logs: Cubie may have no IPv4 on USB Ethernet.\n"
+            "Cubie may have no IPv4 on USB Ethernet, or Windows mDNS failed.\n"
             "Try:\n"
-            "  • Host: radxa-cubie-a7s.local (then Find / Connect)\n"
+            f"  • Host: {USB_ETHERNET_IP} (prefer IP — not .local)\n"
             "  • On Cubie: bash ~/radxa/scripts/fix_usb_ethernet_ip.sh\n"
+            "  • Farm Wi-Fi: type the Cubie IPv4 from nmcli, not the hostname\n"
             "  • Wait ~2 min if NPU warmup is running\n"
             f"  • See {CONNECT_LOG}"
         )
     if "authentication" in low or "auth" in low:
         return f"SSH login failed for {host} — check user/password."
+    if "permission denied" in low or "errno 13" in low:
+        return (
+            f"Upload permission denied on {host}.\n\n"
+            "Some files under ~/radxa are likely root-owned from an earlier sudo.\n"
+            "Field Bench now chowns the tree before SCP/SFTP; retry Connect / Update.\n"
+            "Manual fix: ssh and run\n"
+            "  echo radxa | sudo -S chown -R radxa:radxa /home/radxa/radxa /home/radxa/vision"
+        )
     if "connection refused" in low or "10061" in low:
         return (
             f"SSH OK but thunder_server not ready on {host}:8080.\n\n"
@@ -217,10 +368,13 @@ class CubieSSH:
         self.password = password
         self._ssh: paramiko.SSHClient | None = None
 
-    def connect(self, timeout: int = 30) -> None:
+    def connect(self, timeout: int = 20) -> None:
         self.close()
         ssh = paramiko.SSHClient()
         ssh.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+        # Prefer shorter timeout on mDNS; caller can pass host already resolved to IP.
+        if _is_mdns(self.host):
+            timeout = min(timeout, 12)
         try:
             ssh.connect(
                 self.host,
@@ -256,14 +410,30 @@ class CubieSSH:
         text = out or err
         return code, text
 
+    def ensure_upload_writable(self, remote_paths: tuple[str, ...] | None = None) -> str:
+        """chown Field Bench upload trees to the SSH user so SFTP/SCP is not Errno 13."""
+        paths = remote_paths or UPLOAD_CHOWN_PATHS
+        quoted = " ".join(paths)
+        cmd = (
+            f"echo {self.password} | sudo -S chown -R {self.user}:{self.user} {quoted} "
+            f"2>/dev/null || true; "
+            f"mkdir -p ~/radxa/scripts ~/radxa/inference ~/radxa/lora ~/vision; "
+            f"echo radxa | sudo -S chown -R {self.user}:{self.user} "
+            f"/home/{self.user}/radxa /home/{self.user}/vision 2>/dev/null || true; "
+            f"echo ok"
+        )
+        code, text = self.run(cmd, timeout=60)
+        log_connect(f"ensure_upload_writable code={code} out={text[:120]}")
+        return text or "ownership refreshed"
+
     def ensure_usb_ipv4(self) -> str:
-        """Restore 192.168.137.64 on USB Ethernet when Cubie lost DHCP/static IP."""
+        """Restore 192.168.137.64 on PC USB Ethernet (never Quectel ECM)."""
         code, text = self.run(FIX_USB_IP_CMD, timeout=25)
         log_connect(f"fix_usb_ipv4 code={code} out={text[:200]}")
         if code != 0:
             return text or "USB IP fix skipped (no link?)"
-        if probe_ssh("192.168.137.64", timeout=2.0):
-            self.host = "192.168.137.64"
+        if probe_ssh(USB_ETHERNET_IP, timeout=2.0):
+            self.host = USB_ETHERNET_IP
             return text or "USB IP restored"
         self.host = _safe_api_host(self.host)
         return text or "USB IP script ran"
@@ -356,32 +526,59 @@ class CubieSSH:
             restart=True,
         )
 
+    def sftp_put(self, local: Path, remote: str, *, executable: bool = False) -> None:
+        """Upload one file; on PermissionError refresh ownership and retry once."""
+        if self._ssh is None:
+            raise RuntimeError("SSH not connected")
+        if not local.is_file():
+            raise FileNotFoundError(str(local))
+        remote_path = remote if remote.startswith("/") else f"/home/{self.user}/{remote}"
+        sftp = self._ssh.open_sftp()
+        try:
+            try:
+                sftp.put(str(local), remote_path)
+            except OSError as exc:
+                # Errno 13 mid-upload (e.g. inference/__init__.py root-owned).
+                if getattr(exc, "errno", None) not in (13,) and "Permission denied" not in str(exc):
+                    raise
+                log_connect(f"sftp Permission denied on {remote_path}; chown + retry")
+                sftp.close()
+                self.ensure_upload_writable()
+                sftp = self._ssh.open_sftp()
+                sftp.put(str(local), remote_path)
+        finally:
+            try:
+                sftp.close()
+            except Exception:
+                pass
+        rel = remote_path
+        if executable:
+            self.run(f"chmod +x {remote_path}", timeout=10)
+        self.run(f"sed -i 's/\\r$//' {remote_path}", timeout=10)
+        log_connect(f"uploaded {rel}")
+
     def _deploy_flash_bundle(self) -> None:
         """Upload flash scripts from this PC — no manual sync_to_cubie required."""
         if self._ssh is None:
             raise RuntimeError("SSH not connected")
+        self.ensure_upload_writable()
         bundle: list[tuple[Path, str, bool]] = [
             (RADXA_DIR / "field_config.py", "radxa/field_config.py", False),
             (RADXA_DIR / "thunder_server.py", "radxa/thunder_server.py", False),
             (RADXA_DIR / "scripts" / "install_thunder_from_config.py", "radxa/scripts/install_thunder_from_config.py", False),
             (RADXA_DIR / "scripts" / "flash_field_config.sh", "radxa/scripts/flash_field_config.sh", True),
             (RADXA_DIR / "scripts" / "fix_usb_ethernet_ip.sh", "radxa/scripts/fix_usb_ethernet_ip.sh", True),
+            (RADXA_DIR / "scripts" / "setup_usb_ethernet_persistent.sh", "radxa/scripts/setup_usb_ethernet_persistent.sh", True),
+            (RADXA_DIR / "scripts" / "recover_quectel_ecm.sh", "radxa/scripts/recover_quectel_ecm.sh", True),
+            (RADXA_DIR / "scripts" / "axonyx_cellular.py", "radxa/scripts/axonyx_cellular.py", True),
+            (RADXA_DIR / "scripts" / "axonyx-cellular.service", "radxa/scripts/axonyx-cellular.service", False),
         ]
-        self.run("mkdir -p ~/radxa/scripts", timeout=15)
-        sftp = self._ssh.open_sftp()
-        try:
-            for local, rel, executable in bundle:
-                if not local.is_file():
-                    log_connect(f"flash bundle missing locally: {local}")
-                    continue
-                remote = f"/home/{self.user}/{rel}"
-                sftp.put(str(local), remote)
-                if executable:
-                    self.run(f"chmod +x ~/{rel}", timeout=10)
-                self.run(f"sed -i 's/\\r$//' ~/{rel}", timeout=10)
-                log_connect(f"uploaded {rel}")
-        finally:
-            sftp.close()
+        self.run("mkdir -p ~/radxa/scripts ~/radxa/inference", timeout=15)
+        for local, rel, executable in bundle:
+            if not local.is_file():
+                log_connect(f"flash bundle missing locally: {local}")
+                continue
+            self.sftp_put(local, rel, executable=executable)
 
     def flash_field_config(self, config: dict) -> str:
         """Write field_config.json and enable boot-time systemd service."""

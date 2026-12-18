@@ -37,8 +37,10 @@ Axonyx bird repellent: **Cubie vision node** detects birds (YOLO26s on NPU), con
 | **Camera** | CSI IMX415 (`/dev/video5` auto), USB UVC optional |
 | **LoRa** | Waveshare Core1262-868M on SPI1 → `sx1262_modem.py` |
 | **Gun** | Makerfabs V2, default ID `GN-00000001`, slot 0, 868 MHz |
-| **PC link** | USB Ethernet: PC `192.168.137.1`, Cubie **`eth0`** → `192.168.137.64` (not `end1`) |
-| **mDNS** | `radxa-cubie-a7s.local` works intermittently on Windows — prefer IP after fixing `eth0` |
+| **PC link** | USB Ethernet: PC `192.168.137.1`, Cubie **`eth0`** → `192.168.137.64` (not `end1`; never Quectel ECM `enx*`) |
+| **mDNS** | `radxa-cubie-a7s.local` works intermittently on Windows — **prefer IP** (`192.168.137.64` or farm Wi-Fi IPv4) |
+| **Factory baseline** | Non-gas-burst **1.2.16** (`radxa/releases/manifest.json`). Do not flash gas-burst / 1.2.17 FIRE compensation. |
+| **4G ECM** | Quectel EG800AK-CN: `docs/radxa/CELLULAR_ECM.md`; recover with `recover_quectel_ecm.sh` / `axonyx_cellular.py` |
 
 ### Network fix (repeat after reboot if IP lost)
 

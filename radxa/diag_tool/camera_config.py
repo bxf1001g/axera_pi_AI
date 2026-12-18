@@ -7,10 +7,11 @@ from typing import Any
 
 PREFS_FILE = Path.home() / ".axonyx_thunder_diag.json"
 
+# Prefer USB Ethernet IPv4 — Windows mDNS (.local) is unreliable for Field Bench.
 DEFAULT_CUBIE_HOST = "192.168.137.64"
 CUBIE_HOST_CANDIDATES = (
     "192.168.137.64",
-    "radxa-cubie-a7s.local",
+    "radxa-cubie-a7s.local",  # last-resort; resolve_cubie_host deprioritizes .local
 )
 
 CAMERA_USB = "usb"

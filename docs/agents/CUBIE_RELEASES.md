@@ -6,6 +6,14 @@ This is the version record for **Update code** in Field Bench.
 
 The number Field Bench shows is `version` in `radxa/releases/manifest.json`. Those two files stay on the same version.
 
+## Factory flash baseline
+
+**Factory flash must leave new boards on the current non-gas-burst baseline: `1.2.16`** (Small birds fire sensitivity), aligned with `radxa/releases/manifest.json` and this table.
+
+- Do **not** package, promote, or install auto gas-burst / FIRE compensation / `gf_fire_count` / a `1.2.17` gas-burst release via factory flash or Field Bench Update.
+- Fleet “latest” on billing may still lag (historically `1.2.6`); that is separate from the factory/bench packaging target.
+- `radxa/scripts/factory_flash_cubie.py` is documented in STATUS but may be missing from sparse git remotes (fuller copy on the Windows checkout). When present, it must seal/copy the same program tree as **1.2.16**, not a gas-burst branch.
+
 ## How to cut the next version
 
 1. Raise `version`, `title`, `date`, and `notes` in `radxa/releases/manifest.json`.

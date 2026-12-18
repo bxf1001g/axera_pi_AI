@@ -141,7 +141,7 @@ class CubieDiagWindow(QMainWindow):
         self._status_timer = QTimer(self)
         self._status_timer.timeout.connect(self._refresh_status_quiet)
         self._build_ui()
-        self._set_status("Ready — click Connect (host: radxa-cubie-a7s.local or your Cubie IP)")
+        self._set_status("Ready — click Connect (prefer Host 192.168.137.64; Windows .local is unreliable)")
 
     def _build_ui(self) -> None:
         central = QWidget()
@@ -182,11 +182,14 @@ class CubieDiagWindow(QMainWindow):
         row1.addWidget(QLabel("Host"))
         self.host_input = QLineEdit(self._saved_host)
         self.host_input.setFixedWidth(200)
-        self.host_input.setPlaceholderText("radxa-cubie-a7s.local")
+        self.host_input.setPlaceholderText("192.168.137.64")
         row1.addWidget(self.host_input)
 
         find_btn = QPushButton("Find")
-        find_btn.setToolTip("Auto-detect Cubie on LAN / USB Ethernet")
+        find_btn.setToolTip(
+            "Auto-detect Cubie. Prefers USB Ethernet IPv4 192.168.137.64; "
+            "Windows mDNS (.local) is tried last."
+        )
         find_btn.clicked.connect(self._find_cubie)
         row1.addWidget(find_btn)
 

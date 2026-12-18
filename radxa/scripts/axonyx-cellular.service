@@ -1,0 +1,17 @@
+[Unit]
+Description=Axonyx Quectel EG800AK-CN ECM cellular bring-up
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=root
+Environment=AXONYX_CELLULAR_METRIC=50
+Environment=AXONYX_AT_FAILS_BEFORE_HUB=3
+ExecStart=/usr/bin/python3 /home/radxa/radxa/scripts/axonyx_cellular.py
+Restart=always
+RestartSec=5
+StartLimitIntervalSec=0
+
+[Install]
+WantedBy=multi-user.target
